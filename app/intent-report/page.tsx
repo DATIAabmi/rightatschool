@@ -820,34 +820,36 @@ function IntentReportInner() {
       const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "letter" });
       const pageW = doc.internal.pageSize.getWidth();
       const pageH = doc.internal.pageSize.getHeight();
-      const margin = 36;
+      const marginL = 16;
+      const marginR = 16;
+      const marginT = 20;
 
       doc.setFillColor(11, 110, 120);
-      doc.rect(margin, margin, pageW - margin * 2, 64, "F");
+      doc.rect(marginL, marginT, pageW - marginL - marginR, 64, "F");
 
       doc.setTextColor(255, 255, 255);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(20);
-      doc.text("DATIA ABMxi  |  Intent Report", margin + 16, margin + 26);
+      doc.text("DATIA ABMxi  |  Intent Report", marginL + 12, marginT + 26);
       doc.setFont("helvetica", "normal");
       doc.setFontSize(10);
-      doc.text("Organizations ranked by engagement and buying signals.", margin + 16, margin + 44);
+      doc.text("Organizations ranked by engagement and buying signals.", marginL + 12, marginT + 44);
 
       const generated = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
       doc.setFontSize(9);
-      const rightX = pageW - margin - 16;
-      doc.text(`Generated ${generated}`, rightX, margin + 20, { align: "right" });
+      const rightX = pageW - marginR - 12;
+      doc.text(`Generated ${generated}`, rightX, marginT + 20, { align: "right" });
       if (campFilter.length > 0) {
-        doc.text(`Campaign: ${campFilter.join(" · ")}`, rightX, margin + 34, { align: "right" });
+        doc.text(`Campaign: ${campFilter.join(" · ")}`, rightX, marginT + 34, { align: "right" });
       }
-      doc.text(`Showing ${fmt(filteredRows.length)} of ${fmt(allRows.length)} organizations`, rightX, margin + 48, { align: "right" });
+      doc.text(`Showing ${fmt(filteredRows.length)} of ${fmt(allRows.length)} organizations`, rightX, marginT + 48, { align: "right" });
 
-      const stripY = margin + 64;
+      const stripY = marginT + 64;
       doc.setFillColor(234, 245, 246);
-      doc.rect(margin, stripY, pageW - margin * 2, 22, "F");
+      doc.rect(marginL, stripY, pageW - marginL - marginR, 22, "F");
       doc.setDrawColor(11, 110, 120);
       doc.setLineWidth(2);
-      doc.line(margin, stripY, margin, stripY + 22);
+      doc.line(marginL, stripY, marginL, stripY + 22);
 
       doc.setTextColor(11, 110, 120);
       doc.setFont("helvetica", "bold");
@@ -855,7 +857,7 @@ function IntentReportInner() {
       const summaryText = chips.length > 0
         ? `Filters active: ${chips.map((c) => c.label).join(" · ")}`
         : "All campaigns · All dates · Full dataset";
-      doc.text(summaryText, margin + 16, stripY + 14);
+      doc.text(summaryText, marginL + 12, stripY + 14);
 
       const columns = [
         { header: "District", dataKey: "District" },
@@ -887,10 +889,11 @@ function IntentReportInner() {
       });
 
       autoTable(doc, {
-        startY: stripY + 34,
+        startY: stripY + 28,
         head: [columns.map((c) => c.header)],
         body: body.map((r) => columns.map((c) => r[c.dataKey as keyof typeof r])),
-        margin: { left: margin, right: margin },
+        margin: { left: marginL, right: marginR },
+        tableWidth: pageW - marginL - marginR,
         styles: { font: "helvetica", fontSize: 8, cellPadding: 4, overflow: "linebreak" },
         headStyles: { fillColor: [11, 110, 120], textColor: 255, fontStyle: "bold", halign: "left" },
         alternateRowStyles: { fillColor: [247, 250, 251] },
@@ -909,8 +912,8 @@ function IntentReportInner() {
           doc.setFontSize(8);
           doc.setTextColor(120, 120, 120);
           const pageNum = doc.getNumberOfPages();
-          doc.text(`Page ${pageNum}`, pageW - margin, pageH - 18, { align: "right" });
-          doc.text("DATIA ABMxi Intent Report", margin, pageH - 18);
+          doc.text(`Page ${pageNum}`, pageW - marginR, pageH - 14, { align: "right" });
+          doc.text("DATIA ABMxi Intent Report", marginL, pageH - 14);
         },
       });
 

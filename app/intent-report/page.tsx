@@ -809,113 +809,6 @@ function IntentReportInner() {
     exportToCsv("DATIA ABMxi Intent Report", cols as never, rows as never);
   }
 
-  async function handleExportPdf() {
-    const { jsPDF } = await import("jspdf");
-    const autoTable = (await import("jspdf-autotable")).default;
-
-    const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "letter" });
-    const pageW = doc.internal.pageSize.getWidth();
-    const pageH = doc.internal.pageSize.getHeight();
-    const margin = 36;
-
-    // Teal header band
-    doc.setFillColor(11, 110, 120);
-    doc.rect(margin, margin, pageW - margin * 2, 64, "F");
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(20);
-    doc.text("DATIA ABMxi  |  Intent Report", margin + 16, margin + 26);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(10);
-    doc.text("Organizations ranked by engagement and buying signals.", margin + 16, margin + 44);
-
-    const generated = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
-    doc.setFontSize(9);
-    const rightX = pageW - margin - 16;
-    doc.text(`Generated ${generated}`, rightX, margin + 20, { align: "right" });
-    if (campFilter.length > 0) {
-      doc.text(`Campaign: ${campFilter.join(" · ")}`, rightX, margin + 34, { align: "right" });
-    }
-    doc.text(`Showing ${fmt(filteredRows.length)} of ${fmt(allRows.length)} organizations`, rightX, margin + 48, { align: "right" });
-
-    // Filter summary strip
-    const stripY = margin + 64;
-    doc.setFillColor(234, 245, 246);
-    doc.rect(margin, stripY, pageW - margin * 2, 22, "F");
-    doc.setDrawColor(11, 110, 120);
-    doc.setLineWidth(2);
-    doc.line(margin, stripY, margin, stripY + 22);
-
-    doc.setTextColor(11, 110, 120);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(9);
-    const summaryText = chips.length > 0
-      ? `Filters active: ${chips.map((c) => c.label).join(" · ")}`
-      : "All campaigns · All dates · Full dataset";
-    doc.text(summaryText, margin + 16, stripY + 14);
-
-    // Data table
-    const columns = [
-      { header: "District", dataKey: "District" },
-      { header: "State", dataKey: "State" },
-      { header: "Intent Score", dataKey: "IntentScore" },
-      { header: "Account Intel", dataKey: "AccountIntel" },
-      { header: "Topic Insights", dataKey: "TopicInsights" },
-      ...(hideTrend ? [] : [{ header: "Trend", dataKey: "Trend" }]),
-      { header: "Engagements", dataKey: "Engagements" },
-      { header: "Engaged Users", dataKey: "EngagedUsers" },
-      { header: "Leads", dataKey: "Leads" },
-      { header: "Latest Activity", dataKey: "LastActivity" },
-    ];
-
-    const body = sortedRows.map((r) => {
-      const base: Record<string, string | number> = {
-        District: r.District,
-        State: r.State,
-        IntentScore: fmt(r.IntentScore),
-        AccountIntel: r.AccountIntel || "N",
-        TopicInsights: r.TopicInsights || "N",
-        Engagements: fmt(r.Engagements),
-        EngagedUsers: fmt(r.EngagedUsers),
-        Leads: fmt(r.Leads),
-        LastActivity: r.LastActivity || "—",
-      };
-      if (!hideTrend) base.Trend = r.Trend ? `${r.Trend > 0 ? "+" : ""}${r.Trend}%` : "—";
-      return base;
-    });
-
-    autoTable(doc, {
-      startY: stripY + 34,
-      head: [columns.map((c) => c.header)],
-      body: body.map((r) => columns.map((c) => r[c.dataKey as keyof typeof r])),
-      margin: { left: margin, right: margin },
-      styles: { font: "helvetica", fontSize: 8, cellPadding: 4, overflow: "linebreak" },
-      headStyles: { fillColor: [11, 110, 120], textColor: 255, fontStyle: "bold", halign: "left" },
-      alternateRowStyles: { fillColor: [247, 250, 251] },
-      columnStyles: {
-        2: { halign: "right" },
-        3: { halign: "center" },
-        4: { halign: "center" },
-        ...(hideTrend ? {} : { 5: { halign: "right" } }),
-        [hideTrend ? 5 : 6]: { halign: "right" },
-        [hideTrend ? 6 : 7]: { halign: "right" },
-        [hideTrend ? 7 : 8]: { halign: "right" },
-        [hideTrend ? 8 : 9]: { halign: "center" },
-      },
-      didDrawPage: () => {
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(8);
-        doc.setTextColor(120, 120, 120);
-        const pageNum = doc.getNumberOfPages();
-        doc.text(`Page ${pageNum}`, pageW - margin, pageH - 18, { align: "right" });
-        doc.text("DATIA ABMxi Intent Report", margin, pageH - 18);
-      },
-    });
-
-    doc.save(`DATIA ABMxi Intent Report - ${new Date().toISOString().split("T")[0]}.pdf`);
-  }
-
   const COL_HEADERS: { label: string; key: SortKey; align?: "right" | "center" }[] = [
     { label: "District",        key: "District" },
     { label: "State",           key: "State" },
@@ -1076,7 +969,7 @@ function IntentReportInner() {
               </button>
               <button
                 type="button"
-                onClick={handleExportPdf}
+                onClick={() => window.print()}
                 style={{
                   display: "flex", alignItems: "center", gap: 6, padding: "8px 14px",
                   fontSize: 13, fontWeight: 600, cursor: "pointer", borderRadius: 8,

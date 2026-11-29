@@ -42,8 +42,7 @@ function LoginForm() {
               height={94}
               style={{ height: 64, width: "auto", objectFit: "contain" }}
             />
-            <div style={{ height: 2, width: 48, background: "#ef4444", borderRadius: 2, marginTop: 14 }} />
-            <p style={{ marginTop: 10, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: "#6b7280" }}>
+            <p style={{ marginTop: 14, fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: "#6b7280" }}>
               Intelligence Dashboard
             </p>
           </div>

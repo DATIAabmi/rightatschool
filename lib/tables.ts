@@ -1,72 +1,78 @@
 /**
  * BigQuery table references for the Right At School dashboard.
  *
- * RAS lives on the DATIA ECDI data model: one dataset per table family.
- * Shared datasets (no per-client suffix), filtered by advertiser +
- * campaign_name pattern — same as Coursemojo / Brivo / Rethinked.
+ * RAS on the DATIA ECDI data model — shared datasets, scoped by
+ * advertiser + campaign_name LIKE pattern, same shape as Coursemojo /
+ * Brivo / Rethinked.
  *
- * Ecosystem Funnel ONLY ports Impressions / Clicks / CTR to ECDI
- * (ecdi_dashboard_campaign). Engaged Users + Leads stay on the legacy
- * per-client rollup (prod_cbl_rightatschool_2025_scoring) because
- * Terry wants the funnel's UEU + Leads to match the existing numbers
- * exactly — see app/api/funnel-data/route.ts for the rationale.
+ * Ecosystem Insights (home tab) uses this file for:
+ *   - Impressions / Clicks / CTR / Engagements → stg_ecdi_dashboard.ecdi_dashboard_campaign
+ *   - Engaged Users + Leads                     → legacy prod_cbl_rightatschool_2025_scoring
+ *     (keeps current numbers; see app/api/funnel-data/route.ts rationale)
  */
 
 const PROJECT = "prj-datia-prod-e530";
 
 export const CLIENT_ID = 11564;
 
-export const CLIENT_ADVERTISER = "RIGHTATSCHOOL";
+/** Exact advertiser string on ecdi_dashboard_campaign — WITH spaces. */
+export const CLIENT_ADVERTISER = "RIGHT AT SCHOOL";
 
-export const CLIENT_CAMPAIGN_NAME_PATTERN = "%11564.k12.gen%";
+/**
+ * SQL LIKE pattern for the RAS IO on `ecdi_dashboard_campaign.campaign_name`.
+ * Confirmed 2026-11-29 via /api/debug-ecdi: every RAS row has
+ * `io:rightatschool2025` in the campaign_name (NOT the 11564.k12.gen pattern
+ * CourseMojo/Rethinked use).
+ */
+export const CLIENT_CAMPAIGN_NAME_PATTERN = "%rightatschool2025%";
 
-export const CLIENT_LEAD_ACTIVITY_KEY_PATTERN = "%11564.K12.GEN%";
+/**
+ * UI campaign label → `campaign_name` LIKE pattern mapping.
+ * Verified 2026-11-29 against /api/debug-ecdi. The ECDI campaign_name has no
+ * single stable "_C{N}" suffix for every campaign; C4/C6 only carry a date
+ * range, so we match on the dt:… window for those.
+ *
+ * C1 doesn't have a clear ECDI row — leave empty for now. If the UI user
+ * picks C1 we fall through to no-filter (NULL totals) rather than returning
+ * someone else's data by accident.
+ */
+export const CAMPAIGN_NAME_FILTERS: Record<string, string> = {
+  "C7: July 2026 - December 2026": "%20260706-20270630%",
+  "C6: April - May 2026":          "%20260415-20260531%",
+  "C5: Nov 2025 - May 2026":       "%20251119-20260430%",
+  "C4: Aug - Sept 2025":           "%20250829-20250930%",
+  "C3: June 2025":                 "%rightatschool2025_c3%",
+  "C2: May - June 2025":           "%20250409-20250505%",
+  "C1: April - May 2025":          "",
+};
 
 const t = (dataset: string, table: string) => `\`${PROJECT}.${dataset}.${table}\``;
 
 export const DASHBOARD_CAMPAIGN_TABLE = t("stg_ecdi_dashboard", "ecdi_dashboard_campaign");
 export const DASHBOARD_CAMPAIGN_FACT  = DASHBOARD_CAMPAIGN_TABLE;
 
-export const LEAD_ACTIVITY_TABLE   = t("stg_ecdi_lead",   "ecdi_lead_activity");
-export const EMAIL_EVENT_TABLE     = t("stg_ecdi_email",  "ecdi_email_event");
-export const FACT_TABLE            = t("stg_ecdi_campaign_resource", "ecdi_campaign_resources");
-
 /**
  * Legacy per-client rollup — still the source of truth for Engaged Users
  * and Leads on the Ecosystem Funnel (per Terry: exact-match current
- * numbers). Everything in the UI that reads scoring still points here.
+ * numbers using the scoring_type='User' + DISTINCT leads definitions).
  */
 export const LEGACY_SCORING_TABLE =
   `\`${PROJECT}.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring\``;
 
 /**
- * SQL fragment that scopes an `ecdi_dashboard_campaign` or
- * `ecdi_campaign_resources` query to RAS's advertiser AND the K12.GEN
- * campaign family. Begins with ` AND ` so it chains after `WHERE 1=1`.
+ * SQL fragment to scope an `ecdi_dashboard_campaign` query to RAS rows.
+ * Begins with ` AND ` so it chains after `WHERE 1=1`.
  */
-export const advertiserScope = (tableAlias = ""): string => {
-  const prefix = tableAlias ? `${tableAlias}.` : "";
-  return ` AND ${prefix}advertiser = '${CLIENT_ADVERTISER}' AND LOWER(${prefix}campaign_name) LIKE '${CLIENT_CAMPAIGN_NAME_PATTERN}'`;
-};
+export const advertiserScope = (): string =>
+  ` AND advertiser = '${CLIENT_ADVERTISER}' AND LOWER(campaign_name) LIKE '${CLIENT_CAMPAIGN_NAME_PATTERN.toLowerCase()}'`;
 
 /**
- * SQL fragment that narrows an ecdi_dashboard_campaign query to a single
- * RAS campaign by its C# short code (e.g. "C7"). The dropdown sends
- * "C7: July 2026 - December 2026"; caller extracts "C7" first.
- *
- * Current RAS campaign_name format (assumed, mirrors Coursemojo):
- *   ...11564.k12.gen_dt:YYYYMMDD-YYYYMMDD_C{N}
- * Matching with REGEXP_CONTAINS guards against C1 also matching C10+.
+ * SQL fragment that narrows by a specific RAS campaign (from the UI dropdown
+ * label like "C7: July 2026 - December 2026"). Returns "" if the label isn't
+ * mapped — caller should treat that as "no filter" / return nulls.
  */
-export const campaignShortCodeScope = (shortCode: string, tableAlias = ""): string => {
-  if (!shortCode) return "";
-  const prefix = tableAlias ? `${tableAlias}.` : "";
-  const safe = shortCode.replace(/[^A-Za-z0-9]/g, "");
-  return ` AND REGEXP_CONTAINS(${prefix}campaign_name, r'_${safe}(?:$|[^0-9])')`;
+export const campaignNameFilter = (label: string): string => {
+  const pattern = CAMPAIGN_NAME_FILTERS[label];
+  if (!pattern) return "";
+  return ` AND LOWER(campaign_name) LIKE '${pattern.toLowerCase()}'`;
 };
-
-/** Strip the "C7: July 2026 ..." label down to just "C7". */
-export function campaignShortCode(campaignLabel: string): string {
-  const m = campaignLabel.match(/^(C\d+)/);
-  return m?.[1] ?? "";
-}

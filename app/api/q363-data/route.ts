@@ -1,45 +1,72 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
+import {
+  DASHBOARD_CAMPAIGN_FACT,
+  advertiserScope,
+  campaignNameFilter,
+} from "@/lib/tables";
 
 export const maxDuration = 30;
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
+const DB_ID = 34;
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 type Row = [string, number, number];
 const memCache = new Map<string, { data: Row[]; ts: number }>();
 const inflight = new Map<string, Promise<Row[]>>();
 
-async function fetchRowsForCampaign(campaign: string, dateStart: string, dateEnd: string): Promise<Row[]> {
-  const parameters: object[] = [];
-  if (campaign) {
-    parameters.push({
-      id: "f80b70c2-fef2-490d-b023-e072e5610b21",
-      type: "string/=",
-      value: campaign,
-      target: ["variable", ["template-tag", "Abmi_Campaign"]],
-    });
-  }
-  if (dateStart && dateEnd) {
-    parameters.push({
-      id: "f3ba60a6-034c-4711-95fb-60c59a2e13dd",
-      type: "date/range",
-      value: `${dateStart}~${dateEnd}`,
-      target: ["dimension", ["template-tag", "Date"]],
-    });
-  }
+// ─── Engagements By Channel (home / Ecosystem Insights) ──────────────────────
+// Port of legacy Metabase card 363 to ECDI's `ecdi_dashboard_campaign`.
+// Groups by channel, engagement = clicks + om_email_opens (same definition
+// as the funnel's Engagements tile). Channel values are bucketed into the
+// four display labels the pie chart uses: Email / Facebook / LinkedIn /
+// Offsite.
 
-  const res = await fetch(`${METABASE_URL}/api/card/363/query`, {
+function sqlStr(v: string): string {
+  return `'${v.replace(/[‘’‛]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+
+async function fetchRowsForCampaign(campaign: string, dateStart: string, dateEnd: string): Promise<Row[]> {
+  const scope = advertiserScope() + campaignNameFilter(campaign);
+  const dateClause = dateStart && dateEnd
+    ? ` AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+
+  const sql = `
+    WITH e AS (
+      SELECT
+        CASE
+          WHEN LOWER(COALESCE(channel, '')) IN ('email','email_datia','email_reach','adestra','om_p1','email reach') THEN 'Email'
+          WHEN LOWER(COALESCE(channel, '')) IN ('facebook','fb','meta')                                               THEN 'Facebook'
+          WHEN LOWER(COALESCE(channel, '')) IN ('linkedin','li')                                                      THEN 'LinkedIn'
+          ELSE 'Offsite'
+        END AS channel_label,
+        COALESCE(clicks, 0) + COALESCE(om_email_opens, 0) AS eng
+      FROM ${DASHBOARD_CAMPAIGN_FACT}
+      WHERE 1=1${scope}${dateClause}
+    )
+    SELECT channel_label, SUM(eng) AS engagements
+    FROM e
+    GROUP BY channel_label
+    HAVING SUM(eng) > 0
+    ORDER BY engagements DESC
+  `;
+
+  const res = await fetch(`${METABASE_URL}/api/dataset`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
-    body: JSON.stringify({ parameters }),
+    body: JSON.stringify({ database: DB_ID, type: "native", native: { query: sql }, middleware: { "js-int-to-string?": true } }),
     cache: "no-store",
   });
-
   if (!res.ok) return [];
   const data = await res.json();
-  return data.data?.rows ?? [];
+  const rawRows: unknown[][] = data.data?.rows ?? [];
+
+  const parsed = rawRows.map((r): [string, number] => [String(r[0] ?? ""), Number(r[1] ?? 0)]);
+  const total = parsed.reduce((a, [, n]) => a + n, 0);
+  return parsed.map(([label, count]): Row => [label, count, total > 0 ? count / total : 0]);
 }
 
 function mergeRows(rowSets: Row[][]): Row[] {

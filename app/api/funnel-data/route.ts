@@ -1,13 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import { assetFilterClause, resolveAssetNames } from "@/lib/assetFilter";
+import {
+  DASHBOARD_CAMPAIGN_FACT,
+  LEGACY_SCORING_TABLE,
+  advertiserScope,
+  campaignNameFilter,
+} from "@/lib/tables";
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
 
-const AD_TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_ad_performance`";
-const SC_TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
+// ─── RAS Ecosystem Insights (home) data sources ──────────────────────────────
+//
+// Impressions / Clicks / Engagements / CTR → stg_ecdi_dashboard.ecdi_dashboard_campaign
+//   scoped by advertiser='RIGHT AT SCHOOL' + campaign_name pattern
+//   (+ per-C# narrowing via CAMPAIGN_NAME_FILTERS in lib/tables.ts).
+//
+//   Engagements = COALESCE(SUM(clicks),0) + COALESCE(SUM(om_email_opens),0)
+//   The legacy `prod_cbl_rightatschool_2025_ad_performance` stacked ad clicks
+//   and email opens into a single `clicks` column. ECDI splits them, so we
+//   sum both columns to match the legacy total (e.g. C7: 6,798 ad clicks +
+//   3,416 email opens = 10,214 engagements, 10,214 / 500,738 = 2.04% CTR).
+//
+// Engaged Users / Leads → legacy `prod_cbl_rightatschool_2025_scoring`
+//   per Terry — keeps current numbers via scoring_type='User' and
+//   DISTINCT leads definitions.
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 type FunnelResult = { impressions: unknown; engagements: unknown; ctr: unknown; engagedUsers: unknown; leads: unknown };
@@ -15,7 +34,7 @@ const memCache = new Map<string, { data: FunnelResult; ts: number }>();
 const inflight = new Map<string, Promise<FunnelResult>>();
 
 function sqlStr(v: string): string {
-  return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+  return `'${v.replace(/[‘’‛]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
 async function runSQL(sql: string): Promise<unknown[] | null> {
@@ -32,44 +51,44 @@ async function runSQL(sql: string): Promise<unknown[] | null> {
 }
 
 async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateEnd: string, assets: string[]): Promise<FunnelResult> {
-  const campaignClause = campaign ? `AND abmi_campaign = ${sqlStr(campaign)}` : "";
-  const dateClause = dateStart && dateEnd
-    ? `AND DATE(date) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+  // ─── ECDI dashboard_campaign scoping ────────────────────────────────────
+  const dcScope    = advertiserScope() + campaignNameFilter(campaign);
+  const dcDate     = dateStart && dateEnd ? ` AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}` : "";
+  const dcAsset    = assets.length
+    ? ` AND LOWER(asset_code) IN (${assets.map((a) => sqlStr(a.toLowerCase())).join(", ")})`
     : "";
+  const dcWhere    = `WHERE 1=1${dcScope}${dcDate}${dcAsset}`;
 
-  const scoringCampaignClause = campaign ? `AND sc.Abmi_Campaign = ${sqlStr(campaign)}` : "";
-
-  // ad_performance carries asset_code as a direct column — filter inline.
-  // scoring joins via asset_name in engagement array (asset_code lives in
-  // ad_performance only), so we resolve codes → names once and feed the
-  // engagement-level predicate.
-  const adAssetClause = assets.length
-    ? `AND LOWER(asset_code) IN (${assets.map((a) => sqlStr(a.toLowerCase())).join(", ")})`
-    : "";
+  // ─── Legacy scoring (UEU + Leads — unchanged from previous) ─────────────
+  const scCampaign = campaign ? `AND sc.Abmi_Campaign = ${sqlStr(campaign)}` : "";
   const assetNames = await resolveAssetNames(assets);
   const scAssetPredicate = assetFilterClause(assetNames, "sc");
-  // Picked a code that resolves to no name → force empty engaged/leads.
   const forceEmpty = assets.length && !assetNames.length ? "AND 1=0" : "";
-  const scAssetClause = scAssetPredicate ? `AND ${scAssetPredicate}` : forceEmpty;
+  const scAsset    = scAssetPredicate ? `AND ${scAssetPredicate}` : forceEmpty;
 
   const [r_imp, r_eng, r_ctr, r_egu, r_leads] = await Promise.all([
-    runSQL(`SELECT SUM(impressions) FROM ${AD_TABLE} WHERE 1=1 ${campaignClause} ${dateClause} ${adAssetClause}`),
-    runSQL(`SELECT COALESCE(SUM(clicks), 0) FROM ${AD_TABLE} WHERE 1=1 ${campaignClause} ${dateClause} ${adAssetClause}`),
-    runSQL(`SELECT CONCAT(ROUND(SAFE_DIVIDE(SUM(clicks), SUM(impressions)) * 100, 2), '%') FROM ${AD_TABLE} WHERE 1=1 ${campaignClause} ${dateClause} ${adAssetClause}`),
-    // Looker's "Unique users who viewed your content from all sources":
-    // count users with at least one engagement[] record tagged
-    // scoring_type = 'User' (real user-level content view). Rows with
-    // null or 'District' scoring_type are district-level intent signals
-    // and don't belong in a user-level count. Verified against Looker:
-    // C1=595, C2=631 match exactly.
-    runSQL(`SELECT COUNT(DISTINCT sc.engaged_user) FROM ${SC_TABLE} sc
-      WHERE sc.engaged_user IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM UNNEST(sc.engagement) AS _item
-          WHERE _item.scoring_type = 'User'
-        )
-        ${scoringCampaignClause} ${scAssetClause}`),
-    runSQL(`SELECT COUNT(DISTINCT sc.leads) FROM ${SC_TABLE} sc WHERE sc.leads IS NOT NULL AND sc.leads != '' ${scoringCampaignClause} ${scAssetClause}`),
+    runSQL(`SELECT SUM(impressions) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
+    runSQL(`SELECT COALESCE(SUM(clicks), 0) + COALESCE(SUM(om_email_opens), 0)
+            FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
+    runSQL(`SELECT CONCAT(
+              ROUND(
+                SAFE_DIVIDE(
+                  COALESCE(SUM(clicks), 0) + COALESCE(SUM(om_email_opens), 0),
+                  SUM(impressions)
+                ) * 100, 2
+              ), '%'
+            )
+            FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
+    runSQL(`SELECT COUNT(DISTINCT sc.engaged_user) FROM ${LEGACY_SCORING_TABLE} sc
+            WHERE sc.engaged_user IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM UNNEST(sc.engagement) AS _item
+                WHERE _item.scoring_type = 'User'
+              )
+              ${scCampaign} ${scAsset}`),
+    runSQL(`SELECT COUNT(DISTINCT sc.leads) FROM ${LEGACY_SCORING_TABLE} sc
+            WHERE sc.leads IS NOT NULL AND sc.leads != ''
+              ${scCampaign} ${scAsset}`),
   ]);
 
   return {

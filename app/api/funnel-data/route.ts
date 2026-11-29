@@ -3,9 +3,12 @@ import { cachedJson } from "@/lib/apiCache";
 import { assetFilterClause, resolveAssetNames } from "@/lib/assetFilter";
 import {
   DASHBOARD_CAMPAIGN_FACT,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
   LEGACY_SCORING_TABLE,
   advertiserScope,
   campaignNameFilter,
+  campaignShortCodeLower,
 } from "@/lib/tables";
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
@@ -66,19 +69,27 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
   const forceEmpty = assets.length && !assetNames.length ? "AND 1=0" : "";
   const scAsset    = scAssetPredicate ? `AND ${scAssetPredicate}` : forceEmpty;
 
-  const [r_imp, r_eng, r_ctr, r_egu, r_leads] = await Promise.all([
+  // ─── Email opens from email_event_datia ─────────────────────────────────
+  // ecdi_dashboard_campaign has no RAS email metrics. Every RAS email event
+  // is tagged campaign_key_1 = '…11564.K12.GEN…' with additional_data.Campaign
+  // carrying the lowercase short code (c1…c7). Verified against all 7
+  // campaigns 2026-11-29: C7 = 3,416 rows (matches the legacy Email pie slice).
+  const shortCode = campaignShortCodeLower(campaign);
+  const emailCampaignClause = shortCode
+    ? `AND LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) = ${sqlStr(shortCode)}`
+    : "";
+  const emailDateClause = dateStart && dateEnd
+    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const emailOpensSql = `SELECT COUNT(*) FROM ${EMAIL_EVENT_DATIA_TABLE}
+    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+      ${emailCampaignClause}
+      ${emailDateClause}`;
+
+  const [r_imp, r_clk, r_emo, r_egu, r_leads] = await Promise.all([
     runSQL(`SELECT SUM(impressions) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
-    runSQL(`SELECT COALESCE(SUM(clicks), 0) + COALESCE(SUM(om_email_opens), 0)
-            FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
-    runSQL(`SELECT CONCAT(
-              ROUND(
-                SAFE_DIVIDE(
-                  COALESCE(SUM(clicks), 0) + COALESCE(SUM(om_email_opens), 0),
-                  SUM(impressions)
-                ) * 100, 2
-              ), '%'
-            )
-            FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
+    runSQL(`SELECT COALESCE(SUM(clicks), 0) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
+    runSQL(emailOpensSql),
     runSQL(`SELECT COUNT(DISTINCT sc.engaged_user) FROM ${LEGACY_SCORING_TABLE} sc
             WHERE sc.engaged_user IS NOT NULL
               AND EXISTS (
@@ -91,10 +102,18 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
               ${scCampaign} ${scAsset}`),
   ]);
 
+  const impressions = Number(r_imp?.[0]  ?? 0);
+  const adClicks    = Number(r_clk?.[0]  ?? 0);
+  const emailOpens  = Number(r_emo?.[0]  ?? 0);
+  const engagements = adClicks + emailOpens;
+  const ctr = impressions > 0
+    ? `${(engagements / impressions * 100).toFixed(2)}%`
+    : null;
+
   return {
     impressions:  r_imp?.[0]   ?? null,
-    engagements:  r_eng?.[0]   ?? null,
-    ctr:          r_ctr?.[0]   ?? null,
+    engagements:  engagements,
+    ctr,
     engagedUsers: r_egu?.[0]   ?? null,
     leads:        r_leads?.[0] ?? null,
   };

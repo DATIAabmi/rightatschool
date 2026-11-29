@@ -52,6 +52,23 @@ export const DASHBOARD_CAMPAIGN_TABLE = t("stg_ecdi_dashboard", "ecdi_dashboard_
 export const DASHBOARD_CAMPAIGN_FACT  = DASHBOARD_CAMPAIGN_TABLE;
 
 /**
+ * Per-recipient email event stream. `om_email_opens` doesn't carry RAS data
+ * on `ecdi_dashboard_campaign`, so email engagement comes from here instead.
+ * Every RAS row is tagged with `campaign_key_1` =
+ *   "DATIA K12 | Right at School | 2025 | 11564.K12.GEN | Blueprint Doc"
+ * and `additional_data.$.Campaign` carries the lowercase short code
+ * (`c1`…`c7`) used to narrow per-UI-campaign.
+ */
+export const EMAIL_EVENT_DATIA_TABLE = t("stg_ecdi_email", "email_event_datia");
+export const EMAIL_EVENT_KEY_PATTERN  = "%11564.K12.GEN%";
+
+/** Extract the lowercase short code ("c7") from a UI campaign label. */
+export function campaignShortCodeLower(label: string): string {
+  const m = label.match(/^(C\d+)/);
+  return m ? m[1].toLowerCase() : "";
+}
+
+/**
  * Legacy per-client rollup — still the source of truth for Engaged Users
  * and Leads on the Ecosystem Funnel (per Terry: exact-match current
  * numbers using the scoring_type='User' + DISTINCT leads definitions).

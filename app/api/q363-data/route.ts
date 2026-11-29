@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import {
   DASHBOARD_CAMPAIGN_FACT,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
   advertiserScope,
   campaignNameFilter,
+  campaignShortCodeLower,
 } from "@/lib/tables";
 
 export const maxDuration = 30;
@@ -28,32 +31,7 @@ function sqlStr(v: string): string {
   return `'${v.replace(/[‘’‛]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
-async function fetchRowsForCampaign(campaign: string, dateStart: string, dateEnd: string): Promise<Row[]> {
-  const scope = advertiserScope() + campaignNameFilter(campaign);
-  const dateClause = dateStart && dateEnd
-    ? ` AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
-    : "";
-
-  const sql = `
-    WITH e AS (
-      SELECT
-        CASE
-          WHEN LOWER(COALESCE(channel, '')) IN ('email','email_datia','email_reach','adestra','om_p1','email reach') THEN 'Email'
-          WHEN LOWER(COALESCE(channel, '')) IN ('facebook','fb','meta')                                               THEN 'Facebook'
-          WHEN LOWER(COALESCE(channel, '')) IN ('linkedin','li')                                                      THEN 'LinkedIn'
-          ELSE 'Offsite'
-        END AS channel_label,
-        COALESCE(clicks, 0) + COALESCE(om_email_opens, 0) AS eng
-      FROM ${DASHBOARD_CAMPAIGN_FACT}
-      WHERE 1=1${scope}${dateClause}
-    )
-    SELECT channel_label, SUM(eng) AS engagements
-    FROM e
-    GROUP BY channel_label
-    HAVING SUM(eng) > 0
-    ORDER BY engagements DESC
-  `;
-
+async function runSQL(sql: string): Promise<unknown[][]> {
   const res = await fetch(`${METABASE_URL}/api/dataset`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
@@ -62,11 +40,65 @@ async function fetchRowsForCampaign(campaign: string, dateStart: string, dateEnd
   });
   if (!res.ok) return [];
   const data = await res.json();
-  const rawRows: unknown[][] = data.data?.rows ?? [];
+  return (data.data?.rows ?? []) as unknown[][];
+}
 
-  const parsed = rawRows.map((r): [string, number] => [String(r[0] ?? ""), Number(r[1] ?? 0)]);
-  const total = parsed.reduce((a, [, n]) => a + n, 0);
-  return parsed.map(([label, count]): Row => [label, count, total > 0 ? count / total : 0]);
+async function fetchRowsForCampaign(campaign: string, dateStart: string, dateEnd: string): Promise<Row[]> {
+  const scope = advertiserScope() + campaignNameFilter(campaign);
+  const dateClause = dateStart && dateEnd
+    ? ` AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+
+  // Ad channels from ecdi_dashboard_campaign. The `channel` column is a
+  // top-level bucket ("Social", "Digital Display"). Social splits into
+  // Facebook / LinkedIn via `campaign_source`. Verified 2026-11-29: C7
+  // LinkedIn = 2,406, Facebook = 1,061, Offsite (Digital Display) = 3,331.
+  const adSql = `
+    SELECT
+      CASE
+        WHEN LOWER(COALESCE(channel, '')) = 'social'
+             AND LOWER(COALESCE(campaign_source, '')) = 'linkedin'  THEN 'LinkedIn'
+        WHEN LOWER(COALESCE(channel, '')) = 'social'
+             AND LOWER(COALESCE(campaign_source, '')) = 'facebook'  THEN 'Facebook'
+        WHEN LOWER(COALESCE(channel, '')) = 'digital display'       THEN 'Offsite'
+        ELSE 'Other'
+      END AS channel_label,
+      SUM(COALESCE(clicks, 0)) AS engagements
+    FROM ${DASHBOARD_CAMPAIGN_FACT}
+    WHERE 1=1${scope}${dateClause}
+    GROUP BY channel_label
+    HAVING SUM(COALESCE(clicks, 0)) > 0
+  `;
+
+  // Email opens from email_event_datia scoped by RAS campaign_key_1 and
+  // the lowercase C# short code on additional_data.$.Campaign. Verified
+  // 2026-11-29: C7 = 3,416 rows (matches legacy Email pie slice exactly).
+  const shortCode = campaignShortCodeLower(campaign);
+  const emailCampaignClause = shortCode
+    ? `AND LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) = ${sqlStr(shortCode)}`
+    : "";
+  const emailDateClause = dateStart && dateEnd
+    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const emailSql = `
+    SELECT 'Email' AS channel_label, COUNT(*) AS engagements
+    FROM ${EMAIL_EVENT_DATIA_TABLE}
+    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+      ${emailCampaignClause}
+      ${emailDateClause}
+    HAVING COUNT(*) > 0
+  `;
+
+  const [adRows, emailRows] = await Promise.all([runSQL(adSql), runSQL(emailSql)]);
+  const combined: [string, number][] = [
+    ...adRows.map((r): [string, number]    => [String(r[0] ?? ""), Number(r[1] ?? 0)]),
+    ...emailRows.map((r): [string, number] => [String(r[0] ?? ""), Number(r[1] ?? 0)]),
+  ].filter(([, n]) => n > 0);
+
+  const total = combined.reduce((a, [, n]) => a + n, 0);
+  return combined
+    .map(([label, count]): Row => [label, count, total > 0 ? count / total : 0])
+    .sort((a, b) => b[1] - a[1]);
 }
 
 function mergeRows(rowSets: Row[][]): Row[] {

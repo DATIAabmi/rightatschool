@@ -1,13 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import { assetFilterClause, resolveAssetNames } from "@/lib/assetFilter";
+import {
+  DASHBOARD_CAMPAIGN_FACT,
+  LEGACY_SCORING_TABLE,
+  advertiserScope,
+  campaignShortCode,
+  campaignShortCodeScope,
+} from "@/lib/tables";
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
 
-const AD_TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_ad_performance`";
-const SC_TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
+// ─── RAS Ecosystem Funnel data sources ───────────────────────────────────────
+//
+// Impressions / Clicks / CTR → shared ECDI `ecdi_dashboard_campaign`
+//   scoped by advertiser='RIGHTATSCHOOL' AND campaign_name LIKE '%11564.k12.gen%'
+//   (+ C# narrowing when the UI picks a single campaign).
+//
+// Engaged Users / Leads       → legacy per-client rollup
+//   `prod_cbl_rightatschool_2025_scoring` — Terry: must match current UEU
+//   (scoring_type='User') and Lead numbers exactly, not the ECDI
+//   DISTINCT-email definition used by Coursemojo / Brivo.
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 type FunnelResult = { impressions: unknown; engagements: unknown; ctr: unknown; engagedUsers: unknown; leads: unknown };
@@ -15,7 +30,7 @@ const memCache = new Map<string, { data: FunnelResult; ts: number }>();
 const inflight = new Map<string, Promise<FunnelResult>>();
 
 function sqlStr(v: string): string {
-  return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+  return `'${v.replace(/[‘’‛]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
 
 async function runSQL(sql: string): Promise<unknown[] | null> {
@@ -32,44 +47,40 @@ async function runSQL(sql: string): Promise<unknown[] | null> {
 }
 
 async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateEnd: string, assets: string[]): Promise<FunnelResult> {
-  const campaignClause = campaign ? `AND abmi_campaign = ${sqlStr(campaign)}` : "";
-  const dateClause = dateStart && dateEnd
-    ? `AND DATE(date) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
-    : "";
-
-  const scoringCampaignClause = campaign ? `AND sc.Abmi_Campaign = ${sqlStr(campaign)}` : "";
-
-  // ad_performance carries asset_code as a direct column — filter inline.
-  // scoring joins via asset_name in engagement array (asset_code lives in
-  // ad_performance only), so we resolve codes → names once and feed the
-  // engagement-level predicate.
-  const adAssetClause = assets.length
+  // ── ECDI dashboard_campaign scoping ───────────────────────────────────────
+  const dcAdvertiser = advertiserScope();
+  const shortCode    = campaignShortCode(campaign);
+  const dcCampaign   = campaignShortCodeScope(shortCode);
+  const dcDate       = dateStart && dateEnd ? `AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}` : "";
+  const dcAsset      = assets.length
     ? `AND LOWER(asset_code) IN (${assets.map((a) => sqlStr(a.toLowerCase())).join(", ")})`
     : "";
+
+  // ── Legacy scoring table scoping (UEU + Leads — unchanged from previous) ──
+  const scCampaign = campaign ? `AND sc.Abmi_Campaign = ${sqlStr(campaign)}` : "";
   const assetNames = await resolveAssetNames(assets);
   const scAssetPredicate = assetFilterClause(assetNames, "sc");
-  // Picked a code that resolves to no name → force empty engaged/leads.
   const forceEmpty = assets.length && !assetNames.length ? "AND 1=0" : "";
-  const scAssetClause = scAssetPredicate ? `AND ${scAssetPredicate}` : forceEmpty;
+  const scAsset    = scAssetPredicate ? `AND ${scAssetPredicate}` : forceEmpty;
 
   const [r_imp, r_eng, r_ctr, r_egu, r_leads] = await Promise.all([
-    runSQL(`SELECT SUM(impressions) FROM ${AD_TABLE} WHERE 1=1 ${campaignClause} ${dateClause} ${adAssetClause}`),
-    runSQL(`SELECT COALESCE(SUM(clicks), 0) FROM ${AD_TABLE} WHERE 1=1 ${campaignClause} ${dateClause} ${adAssetClause}`),
-    runSQL(`SELECT CONCAT(ROUND(SAFE_DIVIDE(SUM(clicks), SUM(impressions)) * 100, 2), '%') FROM ${AD_TABLE} WHERE 1=1 ${campaignClause} ${dateClause} ${adAssetClause}`),
-    // Looker's "Unique users who viewed your content from all sources":
-    // count users with at least one engagement[] record tagged
-    // scoring_type = 'User' (real user-level content view). Rows with
-    // null or 'District' scoring_type are district-level intent signals
-    // and don't belong in a user-level count. Verified against Looker:
-    // C1=595, C2=631 match exactly.
-    runSQL(`SELECT COUNT(DISTINCT sc.engaged_user) FROM ${SC_TABLE} sc
-      WHERE sc.engaged_user IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM UNNEST(sc.engagement) AS _item
-          WHERE _item.scoring_type = 'User'
-        )
-        ${scoringCampaignClause} ${scAssetClause}`),
-    runSQL(`SELECT COUNT(DISTINCT sc.leads) FROM ${SC_TABLE} sc WHERE sc.leads IS NOT NULL AND sc.leads != '' ${scoringCampaignClause} ${scAssetClause}`),
+    runSQL(`SELECT SUM(impressions) FROM ${DASHBOARD_CAMPAIGN_FACT}
+            WHERE 1=1 ${dcAdvertiser} ${dcCampaign} ${dcDate} ${dcAsset}`),
+    runSQL(`SELECT COALESCE(SUM(clicks), 0) FROM ${DASHBOARD_CAMPAIGN_FACT}
+            WHERE 1=1 ${dcAdvertiser} ${dcCampaign} ${dcDate} ${dcAsset}`),
+    runSQL(`SELECT CONCAT(ROUND(SAFE_DIVIDE(SUM(clicks), SUM(impressions)) * 100, 2), '%')
+            FROM ${DASHBOARD_CAMPAIGN_FACT}
+            WHERE 1=1 ${dcAdvertiser} ${dcCampaign} ${dcDate} ${dcAsset}`),
+    runSQL(`SELECT COUNT(DISTINCT sc.engaged_user) FROM ${LEGACY_SCORING_TABLE} sc
+            WHERE sc.engaged_user IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM UNNEST(sc.engagement) AS _item
+                WHERE _item.scoring_type = 'User'
+              )
+              ${scCampaign} ${scAsset}`),
+    runSQL(`SELECT COUNT(DISTINCT sc.leads) FROM ${LEGACY_SCORING_TABLE} sc
+            WHERE sc.leads IS NOT NULL AND sc.leads != ''
+              ${scCampaign} ${scAsset}`),
   ]);
 
   return {

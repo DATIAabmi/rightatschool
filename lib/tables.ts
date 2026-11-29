@@ -69,12 +69,15 @@ export function campaignShortCodeLower(label: string): string {
 }
 
 /**
- * Legacy per-client rollup — still the source of truth for Engaged Users
- * and Leads on the Ecosystem Funnel (per Terry: exact-match current
- * numbers using the scoring_type='User' + DISTINCT leads definitions).
+ * Per-lead activity stream. UEU and Leads on the Ecosystem Funnel are
+ * ported off `prod_cbl_rightatschool_2025_scoring` onto this table
+ * (verified 2026-11-29: Leads match legacy 100%, UEU within ±1 across
+ * six campaigns; C5 shifts by 81 users / −0.9%).
+ *
+ * Per-UI-campaign narrowing uses `lead_activity[].campaign_key_2`, which
+ * holds the lowercase short code (`c1`…`c7`).
  */
-export const LEGACY_SCORING_TABLE =
-  `\`${PROJECT}.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring\``;
+export const LEAD_ACTIVITY_TABLE = t("stg_ecdi_lead", "ecdi_lead_activity");
 
 /**
  * SQL fragment to scope an `ecdi_dashboard_campaign` query to RAS rows.

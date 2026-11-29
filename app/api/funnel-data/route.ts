@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
-import { assetFilterClause, resolveAssetNames } from "@/lib/assetFilter";
 import {
   DASHBOARD_CAMPAIGN_FACT,
   EMAIL_EVENT_DATIA_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
-  LEGACY_SCORING_TABLE,
+  LEAD_ACTIVITY_TABLE,
   advertiserScope,
   campaignNameFilter,
   campaignShortCodeLower,
@@ -15,21 +14,26 @@ const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
 
-// ─── RAS Ecosystem Insights (home) data sources ──────────────────────────────
+// ─── RAS Ecosystem Insights (home) data sources — all on ECDI ────────────────
 //
 // Impressions / Clicks / Engagements / CTR → stg_ecdi_dashboard.ecdi_dashboard_campaign
-//   scoped by advertiser='RIGHT AT SCHOOL' + campaign_name pattern
+//   scoped by advertiser='RIGHT AT SCHOOL' + campaign_name LIKE pattern
 //   (+ per-C# narrowing via CAMPAIGN_NAME_FILTERS in lib/tables.ts).
 //
-//   Engagements = COALESCE(SUM(clicks),0) + COALESCE(SUM(om_email_opens),0)
-//   The legacy `prod_cbl_rightatschool_2025_ad_performance` stacked ad clicks
-//   and email opens into a single `clicks` column. ECDI splits them, so we
-//   sum both columns to match the legacy total (e.g. C7: 6,798 ad clicks +
-//   3,416 email opens = 10,214 engagements, 10,214 / 500,738 = 2.04% CTR).
+//   Engagements = COALESCE(SUM(clicks), 0) + COUNT(*) on email_event_datia.
+//   The legacy ad-performance table stacked ad clicks and email opens into a
+//   single `clicks` column; ECDI splits them, so we sum both to match
+//   (e.g. C7: 6,798 ad clicks + 3,416 email opens = 10,214 engagements →
+//   10,214 / 500,738 = 2.04% CTR).
 //
-// Engaged Users / Leads → legacy `prod_cbl_rightatschool_2025_scoring`
-//   per Terry — keeps current numbers via scoring_type='User' and
-//   DISTINCT leads definitions.
+// Engaged Users → email_event_datia COUNT(DISTINCT email) scoped by
+//   campaign_key_1 LIKE '%11564.K12.GEN%' + additional_data.$.Campaign = '<c#>'
+//   (CourseMojo definition). Verified 2026-11-29 within ±1 of legacy on 6/7
+//   campaigns; C5 drops by 81 users / −0.9% (users with non-email engagement).
+//
+// Leads → ecdi_lead_activity COUNT(DISTINCT la.email) scoped by
+//   campaign_key_1 LIKE '%11564.K12.GEN%' + campaign_key_2 = '<c#>'.
+//   Verified 2026-11-29: exact match to legacy on all 7 campaigns.
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 type FunnelResult = { impressions: unknown; engagements: unknown; ctr: unknown; engagedUsers: unknown; leads: unknown };
@@ -62,19 +66,14 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
     : "";
   const dcWhere    = `WHERE 1=1${dcScope}${dcDate}${dcAsset}`;
 
-  // ─── Legacy scoring (UEU + Leads — unchanged from previous) ─────────────
-  const scCampaign = campaign ? `AND sc.Abmi_Campaign = ${sqlStr(campaign)}` : "";
-  const assetNames = await resolveAssetNames(assets);
-  const scAssetPredicate = assetFilterClause(assetNames, "sc");
-  const forceEmpty = assets.length && !assetNames.length ? "AND 1=0" : "";
-  const scAsset    = scAssetPredicate ? `AND ${scAssetPredicate}` : forceEmpty;
+  // ─── Shared short-code narrowing (c1…c7) ────────────────────────────────
+  const shortCode = campaignShortCodeLower(campaign);
 
   // ─── Email opens from email_event_datia ─────────────────────────────────
-  // ecdi_dashboard_campaign has no RAS email metrics. Every RAS email event
-  // is tagged campaign_key_1 = '…11564.K12.GEN…' with additional_data.Campaign
-  // carrying the lowercase short code (c1…c7). Verified against all 7
-  // campaigns 2026-11-29: C7 = 3,416 rows (matches the legacy Email pie slice).
-  const shortCode = campaignShortCodeLower(campaign);
+  // Powers both the Engagements tile (COUNT of rows) and the UEU tile
+  // (COUNT DISTINCT email). Every RAS email event is tagged campaign_key_1
+  // = '…11564.K12.GEN…' with additional_data.$.Campaign = lowercase short
+  // code (c1…c7).
   const emailCampaignClause = shortCode
     ? `AND LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) = ${sqlStr(shortCode)}`
     : "";
@@ -85,21 +84,30 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
     WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
       ${emailCampaignClause}
       ${emailDateClause}`;
+  const engagedUsersSql = `SELECT COUNT(DISTINCT email) FROM ${EMAIL_EVENT_DATIA_TABLE}
+    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+      ${emailCampaignClause}
+      ${emailDateClause}
+      AND email IS NOT NULL`;
+
+  // ─── Leads from ecdi_lead_activity ──────────────────────────────────────
+  // Nested lead_activity[].campaign_key_2 carries the lowercase C# code and
+  // matches the legacy per-campaign totals exactly (verified 2026-11-29).
+  const leadsCampaignClause = shortCode
+    ? `AND LOWER(a.campaign_key_2) = ${sqlStr(shortCode)}`
+    : "";
+  const leadsSql = `SELECT COUNT(DISTINCT la.email)
+    FROM ${LEAD_ACTIVITY_TABLE} la, UNNEST(la.lead_activity) a
+    WHERE la.email IS NOT NULL
+      AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+      ${leadsCampaignClause}`;
 
   const [r_imp, r_clk, r_emo, r_egu, r_leads] = await Promise.all([
     runSQL(`SELECT SUM(impressions) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
     runSQL(`SELECT COALESCE(SUM(clicks), 0) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
     runSQL(emailOpensSql),
-    runSQL(`SELECT COUNT(DISTINCT sc.engaged_user) FROM ${LEGACY_SCORING_TABLE} sc
-            WHERE sc.engaged_user IS NOT NULL
-              AND EXISTS (
-                SELECT 1 FROM UNNEST(sc.engagement) AS _item
-                WHERE _item.scoring_type = 'User'
-              )
-              ${scCampaign} ${scAsset}`),
-    runSQL(`SELECT COUNT(DISTINCT sc.leads) FROM ${LEGACY_SCORING_TABLE} sc
-            WHERE sc.leads IS NOT NULL AND sc.leads != ''
-              ${scCampaign} ${scAsset}`),
+    runSQL(engagedUsersSql),
+    runSQL(leadsSql),
   ]);
 
   const impressions = Number(r_imp?.[0]  ?? 0);

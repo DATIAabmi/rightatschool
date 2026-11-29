@@ -6,9 +6,11 @@
  * Brivo / Rethinked.
  *
  * Ecosystem Insights (home tab) uses this file for:
- *   - Impressions / Clicks / CTR / Engagements → stg_ecdi_dashboard.ecdi_dashboard_campaign
- *   - Engaged Users + Leads                     → legacy prod_cbl_rightatschool_2025_scoring
- *     (keeps current numbers; see app/api/funnel-data/route.ts rationale)
+ *   - Impressions / Clicks / CTR → stg_ecdi_dashboard.ecdi_dashboard_campaign
+ *   - Engagements                → ad clicks (above) + stg_ecdi_email.email_event_datia
+ *   - Engaged Users              → stg_ecdi_email.email_event_datia (DISTINCT email)
+ *   - Leads                      → stg_ecdi_lead.ecdi_lead_activity (DISTINCT la.email)
+ *   - Channel pie                → stg_ecdi_dashboard.ecdi_dashboard_campaign + email_event_datia
  */
 
 const PROJECT = "prj-datia-prod-e530";

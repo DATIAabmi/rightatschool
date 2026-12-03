@@ -268,6 +268,8 @@ function LeadsInsightsContent() {
     if (filterState.length)       params.set("state",       filterState.join(","));
     filterJobFunction.forEach((v) => params.append("jobFunction", v));
     filterContentName.forEach((v) => params.append("contentName", v));
+    // Cache-bust: schema changed 2026-12-03 (per-lead grouping, native SQL).
+    params.set("v", "per-lead-1");
 
     fetch(`/api/q174-data?${params.toString()}`)
       .then(async (r) => {

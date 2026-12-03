@@ -9,102 +9,124 @@ const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
 const TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
 
-function sqlStr(v: string): string { return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`; }
+// Leads Insights table. Grouped per-LEAD so each individual lead is its own
+// row — previously grouped by (district, domain, state, job_title), which
+// silently merged multiple leads sharing the same role at the same district
+// and caused the table count (426) to disagree with the KPI tile (434).
+// Terry 2026-12-03: "we would like to keep these as individual records".
 
-// Returns a map of lowercase district name → "Y" | "N"
-async function fetchSBMByDistrict(campaigns: string[]): Promise<Map<string, string>> {
-  const where = ["topic_district IS NOT NULL", "topic_district != ''"];
-  if (campaigns.length) {
-    const likeExprs = campaigns.map((c) => `LOWER(abm_campaign) LIKE LOWER('%${c.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}%')`);
-    where.push(`(${likeExprs.join(" OR ")})`);
-  }
-  const sql = `
-SELECT
-  topic_district,
-  IF(MAX(CASE WHEN SBM_Y_N = 'Y' THEN 1 ELSE 0 END) = 1, 'Y', 'N') AS SBM
-FROM ${TABLE}
-WHERE ${where.join(" AND ")}
-GROUP BY topic_district`;
-
-  try {
-    const res = await fetch(`${METABASE_URL}/api/dataset`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
-      body: JSON.stringify({ database: DB_ID, type: "native", native: { query: sql }, middleware: { "js-int-to-string?": true } }),
-      cache: "no-store",
-    });
-    if (!res.ok) return new Map();
-    const data = await res.json();
-    const map = new Map<string, string>();
-    for (const row of (data.data?.rows ?? []) as [string, string][]) {
-      if (row[0]) map.set(String(row[0]).toLowerCase(), row[1] ?? "N");
-    }
-    return map;
-  } catch { return new Map(); }
+function sqlStr(v: string): string {
+  return `'${v.replace(/[‘’‛]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
-
-const DISPLAY_NAMES: Record<string, string> = {
-  Job_Function:    "Job Function",
-  Total_Downloads: "Total Downloads",
-  ST:              "State",
-};
 
 function parseList(v: string | null): string[] {
   return (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-// Fetch card 174 for a single (campaign, contentName) combination.
-// Values are passed without manual quoting — Metabase auto-quotes string/=
-// template tag values on substitution, so manual quotes cause double-quoting.
-async function fetchForCampaign(campaign: string, dateStart: string, dateEnd: string, contentName: string) {
-  const parameters: object[] = [];
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
-  if (campaign) parameters.push({
-    id: "c045eb3b-8728-447b-a1de-9172b6c283f7",
-    type: "string/=",
-    value: campaign,
-    target: ["variable", ["template-tag", "Abmi_Campaign"]],
-  });
-  if (dateStart && dateEnd) parameters.push({
-    id: "date",
-    type: "date/range",
-    value: `${dateStart}~${dateEnd}`,
-    target: ["dimension", ["template-tag", "Last_Updated"]],
-  });
-  if (contentName) {
-    parameters.push({
-      id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-      type: "string/=",
-      value: contentName,
-      target: ["variable", ["template-tag", "Content_Name"]],
-    });
+async function fetchData(
+  campaigns: string[],
+  districts: string[],
+  states: string[],
+  contentNames: string[],
+  dateStart: string,
+  dateEnd: string,
+): Promise<{ cols: { display_name: string; base_type: string }[]; rows: unknown[][] }> {
+  const where: string[] = [
+    "sc.leads IS NOT NULL",
+    "sc.leads != ''",
+    "sc.topic_district IS NOT NULL",
+    "sc.topic_district != ''",
+    "sc.state IS NOT NULL",
+    "sc.state != ''",
+    "sc.job_title IS NOT NULL",
+    "sc.job_title != ''",
+  ];
+  if (campaigns.length) where.push(`sc.Abmi_Campaign IN (${campaigns.map(sqlStr).join(", ")})`);
+  if (districts.length) where.push(`sc.topic_district IN (${districts.map(sqlStr).join(", ")})`);
+  if (states.length)    where.push(`sc.state IN (${states.map(sqlStr).join(", ")})`);
+  if (dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd)) {
+    where.push(`DATE(sc.date_max_for_intent_scoring) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`);
   }
 
-  const res = await fetch(`${METABASE_URL}/api/card/174/query`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
-    body: JSON.stringify({ parameters }),
-    cache: "no-store",
-  });
+  // Content Name filter unnests engagement — only count leads who downloaded
+  // one of the selected assets.
+  const contentClause = contentNames.length
+    ? `AND EXISTS (
+         SELECT 1 FROM UNNEST(sc.engagement) AS item
+         WHERE item.asset_name IN (${contentNames.map(sqlStr).join(", ")})
+       )`
+    : "";
 
-  if (!res.ok) return null;
+  // Total Downloads per lead = COUNT of scoring rows (each (lead × asset
+  // download) is one scoring row). For the content-name filter, count only
+  // rows whose engagement array contains at least one of the selected assets
+  // — matches the "leads who downloaded one of these contents" semantic of
+  // the outer EXISTS clause.
+  void contentNames;
 
+  const sql = `
+WITH sbm_by_district AS (
+  SELECT topic_district,
+         IF(MAX(CASE WHEN SBM_Y_N = 'Y' THEN 1 ELSE 0 END) = 1, 'Y', 'N') AS SBM
+  FROM ${TABLE}
+  WHERE topic_district IS NOT NULL AND topic_district != ''
+    ${campaigns.length ? `AND Abmi_Campaign IN (${campaigns.map(sqlStr).join(",")})` : ""}
+  GROUP BY topic_district
+)
+SELECT
+  sc.topic_district                                                     AS District,
+  sc.email_domain                                                       AS Domain,
+  -- Campaign column echoes the short code "C1".."C7" extracted from the
+  -- full "C7: July 2026 - December 2026" label.
+  REGEXP_EXTRACT(sc.Abmi_Campaign, r'^(C\\d+)')                          AS Campaign,
+  sc.state                                                              AS State,
+  sc.job_title                                                          AS Job_Function,
+  -- Each scoring row = one (lead × download event). Count rows per lead.
+  COUNT(sc.downloads)                                                   AS Total_Downloads,
+  COALESCE(sbm.SBM, 'N')                                                AS Intel
+FROM ${TABLE} sc
+LEFT JOIN sbm_by_district sbm ON sbm.topic_district = sc.topic_district
+WHERE ${where.join("\n  AND ")}
+  ${contentClause}
+-- GROUP BY sc.leads makes every individual lead its own row (previously
+-- grouped by the job title tuple, which merged multi-person roles).
+GROUP BY District, Domain, Campaign, State, Job_Function, sc.leads, Intel`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 55000);
+  let res: Response;
+  try {
+    res = await fetch(`${METABASE_URL}/api/dataset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
+      body: JSON.stringify({
+        database: DB_ID, type: "native", native: { query: sql },
+        middleware: { "js-int-to-string?": true },
+      }),
+      cache: "no-store", signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (!res.ok) throw new Error(`Metabase ${res.status}`);
   const data = await res.json();
-  const baseCols: { display_name: string; base_type: string }[] = (data.data?.cols ?? []).map(
+  if (data.error) throw new Error(`Query error: ${data.error}`);
+
+  const DISPLAY_NAMES: Record<string, string> = {
+    Job_Function:    "Job Function",
+    Total_Downloads: "Total Downloads",
+    State:           "State",
+  };
+  const cols = (data.data?.cols ?? []).map(
     (c: { name: string; display_name: string; base_type: string }) => ({
       display_name: DISPLAY_NAMES[c.name] ?? c.display_name,
       base_type: c.base_type,
-    })
+    }),
   );
-  const baseRows: unknown[][] = data.data?.rows ?? [];
-
-  // Inject Campaign column at index 2 (after District, Domain) — this card has
-  // no real per-row campaign dimension, so the requested value is echoed back.
-  const campaignCol = { display_name: "Campaign", base_type: "type/Text" };
-  const campaignVal = campaign ? campaign.split(":")[0].trim() : "All";
-  const cols = [baseCols[0], baseCols[1], campaignCol, ...baseCols.slice(2)];
-  const rows = baseRows.map((row) => [row[0], row[1], campaignVal, ...row.slice(2)]);
-
+  const rows: unknown[][] = data.data?.rows ?? [];
   return { cols, rows };
 }
 
@@ -119,61 +141,14 @@ export async function GET(req: NextRequest) {
     const dateStart    = searchParams.get("dateStart")   ?? "";
     const dateEnd      = searchParams.get("dateEnd")     ?? "";
 
-    // One Metabase call per (campaign × content_name) so each value is passed
-    // individually and quoted correctly. Empty string means "no filter".
-    const campaignList = campaigns.length > 0 ? campaigns : [""];
-    const contentNameList = contentNames.length > 0 ? contentNames : [""];
-    const [results, sbmMap] = await Promise.all([
-      Promise.all(campaignList.flatMap((c) => contentNameList.map((n) => fetchForCampaign(c, dateStart, dateEnd, n)))),
-      fetchSBMByDistrict(campaigns),
-    ]);
+    const { cols, rows: allRows } = await fetchData(campaigns, districts, states, contentNames, dateStart, dateEnd);
 
-    const first = results.find((r) => r !== null);
-    if (!first) {
-      return NextResponse.json({ cols: [], rows: [], error: "Metabase error" });
-    }
-    // Append SBM as column index 6 (after District, Domain, Campaign, State, Job Function, Downloads)
-    const sbmCol = { display_name: "Intel", base_type: "type/Text" };
-    const cols = [...first.cols, sbmCol];
-    // When multiple content names are selected, multiple result sets may return
-    // the same district+domain+state+job row. Merge by summing Total_Downloads.
-    // cols: 0=District 1=Domain 2=Campaign 3=State 4=Job Function 5=Total Downloads 6=SBM
-    const downloadCol = 5;
-    const rowMap = new Map<string, unknown[]>();
-    for (const r of results) {
-      for (const row of r?.rows ?? []) {
-        const districtKey = String(row[0] ?? "").toLowerCase();
-        const sbm = sbmMap.get(districtKey) ?? "N";
-        const fullRow = [...row, sbm];
-        const key = fullRow.slice(0, downloadCol).join("\x00");
-        const existing = rowMap.get(key);
-        if (existing) {
-          existing[downloadCol] = Number(existing[downloadCol] ?? 0) + Number(fullRow[downloadCol] ?? 0);
-        } else {
-          rowMap.set(key, fullRow);
-        }
-      }
-    }
-    let rows = [...rowMap.values()];
-
-    // District/State/Job Function are real per-row columns here, so multiple
-    // selections can be applied locally after fetching.
-    const districtCol = cols.findIndex((c) => c.display_name === "District");
-    const stateCol = cols.findIndex((c) => c.display_name === "State");
+    // Job Function filter uses normalized categories — apply locally after
+    // fetching so the raw job_title normalization matches the dropdown.
     const jobFunctionCol = cols.findIndex((c) => c.display_name === "Job Function");
-
-    const matches = (values: string[], colIdx: number) => (row: unknown[]) =>
-      values.length === 0 || (colIdx >= 0 && values.some((v) => v.toLowerCase() === String(row[colIdx] ?? "").toLowerCase()));
-
-    // Job function filter uses normalized categories — match by normalizing the raw job_title.
-    const matchesJobFunction = (row: unknown[]) =>
-      jobFunctions.length === 0 ||
-      (jobFunctionCol >= 0 && jobFunctions.includes(normalizeJobTitle(String(row[jobFunctionCol] ?? ""))));
-
-    rows = rows
-      .filter(matches(districts, districtCol))
-      .filter(matches(states, stateCol))
-      .filter(matchesJobFunction);
+    const rows = jobFunctions.length && jobFunctionCol >= 0
+      ? allRows.filter((row) => jobFunctions.includes(normalizeJobTitle(String(row[jobFunctionCol] ?? ""))))
+      : allRows;
 
     return cachedJson({ cols, rows });
   } catch {

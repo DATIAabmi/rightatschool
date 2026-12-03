@@ -82,6 +82,26 @@ export function campaignShortCodeLower(label: string): string {
 export const LEAD_ACTIVITY_TABLE = t("stg_ecdi_lead", "ecdi_lead_activity");
 
 /**
+ * Account / signals / bombora tables used by the ECDI Engaged Users By
+ * District port (/api/q405-data-ecdi). Same shape as CourseMojo / Brivo /
+ * Rethinked. Scope keys for RAS:
+ *   - firmographic: join via lead_activity email domains (no scope column)
+ *   - experience_detail: WHERE custom_spreadsheet_title LIKE '%11564.K12.GEN%'
+ *       narrow per-campaign via custom_Campaign IN ('C1'..'C7')
+ *   - bombora: WHERE UPPER(campaign_io) = '11564.K12.GEN'
+ */
+export const ACCOUNT_FIRMOGRAPHIC_TABLE = t("stg_ecdi_account",    "ecdi_account_firmographic_flatten");
+export const EXPERIENCE_DETAIL_TABLE    = t("stg_ecdi_experience", "ecdi_experience_detail");
+export const BOMBORA_TOPICS_TABLE       = t("stg_bombora",         "stg_bombora_topics_gcs");
+
+export const SIGNALS_TITLE_PATTERN      = "%11564.K12.GEN%";
+export const BOMBORA_CAMPAIGN_IO        = "11564.K12.GEN";
+
+/** Legacy table — kept ONLY for Score Trend column on q405 (no ECDI equivalent) */
+export const LEGACY_SCORING_TABLE =
+  `\`${PROJECT}.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring\``;
+
+/**
  * SQL fragment to scope an `ecdi_dashboard_campaign` query to RAS rows.
  * Begins with ` AND ` so it chains after `WHERE 1=1`.
  */

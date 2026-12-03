@@ -323,9 +323,9 @@ function EngagedUsersContent() {
     if (dateEnd)              params.set("dateEnd",    dateEnd);
     // Bump this when q405's SQL schema changes — the CDN caches per-URL
     // for 1h/24h and would otherwise serve the pre-schema-change JSON.
-    params.set("v", "asset-engagement-2");
+    params.set("v", "ecdi-port-1");
 
-    fetch(`/api/q405-data?${params.toString()}`)
+    fetch(`/api/q405-data-ecdi?${params.toString()}`)
       .then((r) => r.json())
       .then((d) => {
         if (d.error) throw new Error(d.error ?? "Unknown error from q405-data");

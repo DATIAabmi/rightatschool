@@ -15,7 +15,7 @@ export async function GET() {
     const results = await Promise.all([
       fetch(`${base}/api/funnel-data?campaign=${DEFAULT}`,   { cache: "no-store" }),
       fetch(`${base}/api/q363-data?campaign=${DEFAULT}`,     { cache: "no-store" }),
-      fetch(`${base}/api/q405-data?campaign=${DEFAULT}`,     { cache: "no-store" }),
+      fetch(`${base}/api/q405-data-ecdi?campaign=${DEFAULT}`,{ cache: "no-store" }),
       fetch(`${base}/api/q425-data?campaign=${DEFAULT}`,     { cache: "no-store" }),
       fetch(`${base}/api/leads-summary?campaign=${DEFAULT}`, { cache: "no-store" }),
       fetch(`${base}/api/q174-data?campaign=${DEFAULT}`,     { cache: "no-store" }),

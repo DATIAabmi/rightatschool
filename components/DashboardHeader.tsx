@@ -7,6 +7,15 @@ import { useFilter } from "@/components/FilterContext";
 import { CAMPAIGNS, campaignDateRange } from "@/lib/campaigns";
 import MultiSelectDropdown from "@/components/MultiSelectDropdown";
 
+// Async source for the Segment dropdown. Lists the canonical RAS
+// campaign_io identifier ("11564.K12.GEN"). Mirrors the Stepping Stones
+// "Segment" filter shape — one entry today, drop-in for future multi-IO.
+async function searchIdentifiers(query: string): Promise<string[]> {
+  const res = await fetch(`/api/filter-search?field=identifier&q=${encodeURIComponent(query)}`);
+  const data = await res.json().catch(() => ({ values: [] }));
+  return Array.isArray(data.values) ? data.values.filter(Boolean) : [];
+}
+
 // Async source for the Asset # dropdown. Lists every distinct
 // engagement[].asset_code value from the scoring table — this is the
 // short code column ("asset01", "asset02", …) alongside the longer
@@ -30,7 +39,7 @@ async function searchAssets(query: string): Promise<string[]> {
 }
 
 export default function DashboardHeader({ legend, onExport, exportLabel, hideDateRange, hideAsset }: { legend?: string; onExport?: () => Promise<void>; exportLabel?: string; hideDateRange?: boolean; hideAsset?: boolean }) {
-  const { campaign, setCampaign, dateStart, dateEnd, setDateStart, setDateEnd, asset, setAsset, resetAll } = useFilter();
+  const { campaign, setCampaign, identifier, setIdentifier, dateStart, dateEnd, setDateStart, setDateEnd, asset, setAsset, resetAll } = useFilter();
   const [exporting, setExporting] = useState(false);
 
   function handleSignOut() {
@@ -102,7 +111,7 @@ export default function DashboardHeader({ legend, onExport, exportLabel, hideDat
         </div>
       </div>
 
-      {/* Global filters — Campaign + Asset + Date Range */}
+      {/* Global filters — Campaign + Segment + Asset + Date Range */}
       <div className="mt-2 pt-2 border-t border-gray-100 flex items-center gap-2 flex-wrap">
         <MultiSelectDropdown
           label="Campaign"
@@ -110,6 +119,13 @@ export default function DashboardHeader({ legend, onExport, exportLabel, hideDat
           onChange={setCampaign}
           options={[...CAMPAIGNS]}
           minWidth={220}
+        />
+        <MultiSelectDropdown
+          label="Segment"
+          value={identifier}
+          onChange={setIdentifier}
+          search={searchIdentifiers}
+          minWidth={240}
         />
         {!hideAsset && (
           <MultiSelectDropdown

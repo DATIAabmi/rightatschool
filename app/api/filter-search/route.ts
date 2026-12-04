@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import { JOB_FUNCTION_CATEGORIES, normalizeJobTitle } from "@/lib/jobFunctionCategories";
+import { BOMBORA_CAMPAIGN_IO } from "@/lib/tables";
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
@@ -32,6 +33,18 @@ export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const field = searchParams.get("field") ?? "";
   const q = (searchParams.get("q") ?? "").trim();
+
+  // Identifier dropdown — single value (campaign_io) that echoes the
+  // canonical RAS identifier "11564.K12.GEN". Mirrors the Stepping Stones
+  // "Segment" filter shape; a future multi-IO scenario just drops in a
+  // second entry without a UI change.
+  if (field === "identifier") {
+    const values = [BOMBORA_CAMPAIGN_IO];
+    const filtered = q
+      ? values.filter((v) => v.toLowerCase().includes(q.toLowerCase()))
+      : values;
+    return cachedJson({ values: filtered });
+  }
 
   // Job function uses normalized categories derived from raw job_title values.
   if (field === "job_function") {

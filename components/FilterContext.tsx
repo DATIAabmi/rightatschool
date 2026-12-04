@@ -11,6 +11,11 @@ interface FilterState {
   metabaseDateRange: string | undefined;
   campaign: string[];
   setCampaign: (c: string[]) => void;
+  /** Campaign identifier (campaign_io, e.g. "11564.K12.GEN"). Matches the
+   *  Stepping Stones "Segment" filter shape — a single-value dropdown that
+   *  echoes the canonical client identifier. */
+  identifier: string[];
+  setIdentifier: (i: string[]) => void;
   district: string[];
   setDistrict: (d: string[]) => void;
   /** Creative asset names (engagement[].asset_name values). Empty = all. Not
@@ -31,6 +36,8 @@ const FilterContext = createContext<FilterState>({
   metabaseDateRange: undefined,
   campaign: [],
   setCampaign: () => {},
+  identifier: [],
+  setIdentifier: () => {},
   district: [],
   setDistrict: () => {},
   asset: [],
@@ -43,6 +50,7 @@ export function FilterProvider({ children }: { children: ReactNode }) {
   const [dateStart, setDateStart] = useState("");
   const [dateEnd, setDateEnd] = useState("");
   const [campaign, setCampaign] = useState<string[]>([CAMPAIGNS[0]]);
+  const [identifier, setIdentifier] = useState<string[]>([]);
   const [district, setDistrict] = useState<string[]>([]);
   const [asset, setAsset] = useState<string[]>([]);
   const [resetSignal, setResetSignal] = useState(0);
@@ -52,6 +60,7 @@ export function FilterProvider({ children }: { children: ReactNode }) {
 
   function resetAll() {
     setCampaign([CAMPAIGNS[0]]);
+    setIdentifier([]);
     setDateStart("");
     setDateEnd("");
     setDistrict([]);
@@ -61,7 +70,7 @@ export function FilterProvider({ children }: { children: ReactNode }) {
 
   return (
     <FilterContext.Provider
-      value={{ dateStart, dateEnd, setDateStart, setDateEnd, metabaseDateRange, campaign, setCampaign, district, setDistrict, asset, setAsset, resetSignal, resetAll }}
+      value={{ dateStart, dateEnd, setDateStart, setDateEnd, metabaseDateRange, campaign, setCampaign, identifier, setIdentifier, district, setDistrict, asset, setAsset, resetSignal, resetAll }}
     >
       {children}
     </FilterContext.Provider>

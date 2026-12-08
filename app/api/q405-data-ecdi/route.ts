@@ -84,7 +84,10 @@ async function fetchData(
     : "";
 
   const firmWhere: string[] = ["firm.organization IS NOT NULL", "firm.organization != ''"];
-  if (districts.length) firmWhere.push(`firm.organization IN (${districts.map(sqlStr).join(",")})`);
+  // Case-insensitive district match — the dropdown values come from the legacy
+  // scoring table (ALL UPPER) while ECDI firmographic stores Title Case, so a
+  // case-sensitive IN() silently produces zero rows for any picked district.
+  if (districts.length) firmWhere.push(`UPPER(firm.organization) IN (${districts.map((d) => sqlStr(d.toUpperCase())).join(",")})`);
   if (domains.length)   firmWhere.push(`LOWER(IF(STRPOS(firm.domain,'@') > 0, SPLIT(firm.domain,'@')[SAFE_OFFSET(1)], firm.domain)) IN (${domains.map((d) => sqlStr(d.toLowerCase())).join(",")})`);
   if (states.length)    firmWhere.push(`UPPER(firm.state) IN (${states.map((s) => sqlStr(s.toUpperCase())).join(",")})`);
 
@@ -248,7 +251,7 @@ WHERE ba.email_domain NOT IN (
     AND firm.domain IS NOT NULL
 )
 ${states.length ? `AND UPPER(ba.bombora_state) IN (${states.map((s) => sqlStr(s.toUpperCase())).join(",")})` : ""}
-${districts.length ? `AND ba.bombora_org IN (${districts.map(sqlStr).join(",")})` : ""}
+${districts.length ? `AND UPPER(ba.bombora_org) IN (${districts.map((d) => sqlStr(d.toUpperCase())).join(",")})` : ""}
 ${domains.length ? `AND ba.email_domain IN (${domains.map((d) => sqlStr(d.toLowerCase())).join(",")})` : ""}
 
 ORDER BY \`Intent Score\` DESC, Engagements DESC, UniqueLeads DESC`;

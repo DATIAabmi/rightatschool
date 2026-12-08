@@ -323,9 +323,15 @@ function EngagedUsersContent() {
     if (dateEnd)              params.set("dateEnd",    dateEnd);
     // Bump this when q405's SQL schema changes — the CDN caches per-URL
     // for 1h/24h and would otherwise serve the pre-schema-change JSON.
-    params.set("v", "ecdi-port-1");
+    // Reverted to legacy q405-data (prod_cbl_rightatschool_2025_scoring) so
+    // Engagements + Intent Score match the Intent Report drill-through. The
+    // ECDI port used different math (email_opens vs engagements, GREATEST
+    // heuristic vs SUM(cumulative_score)) and produced divergent numbers
+    // for the same district — e.g. Pinellas showed 11/111 on ECDI vs 14/118
+    // on the legacy source the Intent Report still reads.
+    params.set("v", "legacy-align-intent-report");
 
-    fetch(`/api/q405-data-ecdi?${params.toString()}`)
+    fetch(`/api/q405-data?${params.toString()}`)
       .then((r) => r.json())
       .then((d) => {
         if (d.error) throw new Error(d.error ?? "Unknown error from q405-data");

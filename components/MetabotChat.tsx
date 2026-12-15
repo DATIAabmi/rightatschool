@@ -67,10 +67,12 @@ export default function MetabotChat() {
 
   return (
     <>
+      <style>{`@media print { .metabot-root { display: none !important; } }`}</style>
       {/* Floating trigger button */}
       <button
         onClick={() => setOpen((o) => !o)}
         aria-label="Open Metabot"
+        className="metabot-root"
         style={{
           position: "fixed", bottom: 24, right: 24, zIndex: 9000,
           width: 52, height: 52, borderRadius: "50%",
@@ -90,10 +92,11 @@ export default function MetabotChat() {
       {/* Chat panel */}
       {open && (
         <div
+          className="metabot-root"
           style={{
             position: "fixed", bottom: 88, right: 24, zIndex: 9000,
             width: 380, height: 540,
-            background: "#fff", borderRadius: 16,
+            background: "var(--surface)", borderRadius: 16,
             boxShadow: "0 8px 40px rgba(0,0,0,0.18)",
             display: "flex", flexDirection: "column",
             overflow: "hidden",
@@ -142,9 +145,10 @@ export default function MetabotChat() {
               placeholder="Ask about your data…"
               disabled={loading}
               style={{
-                flex: 1, border: "1px solid #e5e7eb", borderRadius: 10,
+                flex: 1, border: "1px solid var(--color-gray-200)", borderRadius: 10,
                 padding: "8px 12px", fontSize: 13, outline: "none",
-                background: loading ? "#f9fafb" : "#fff",
+                background: loading ? "var(--page)" : "var(--surface)",
+                color: "var(--foreground)",
               }}
             />
             <button

@@ -1,8 +1,15 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 :root {
   --background: #ffffff;
   --foreground: #171717;
+  --page: #f9fafb;
+  --surface: #ffffff;
+  --surface-muted: #f3f4f6;
+  --border-subtle: #f0f0f0;
+  color-scheme: only light;
 }
 
 @theme inline {
@@ -26,15 +33,98 @@
   --text-6xl: 4.5rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@media screen {
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --background: #0b1120;
+    --foreground: #f3f4f6;
+    --page: #0b1120;
+    --surface: #111827;
+    --surface-muted: #1f2937;
+    --border-subtle: #1f2937;
+    --color-gray-50: #1a2436;
+    --color-gray-100: #1f2937;
+    --color-gray-200: #374151;
+    --color-gray-300: #4b5563;
+    --color-gray-400: #9ca3af;
+    --color-gray-500: #a8b0bd;
+    --color-gray-600: #d1d5db;
+    --color-gray-700: #e5e7eb;
+    --color-gray-800: #f3f4f6;
+    --color-gray-900: #f9fafb;
+    --color-blue-50: #172554;
+    --color-blue-200: #1e40af;
+    --color-blue-400: #60a5fa;
+    --color-blue-500: #60a5fa;
+    --color-blue-600: #60a5fa;
+    --color-blue-700: #93c5fd;
+    --color-indigo-50: #1e1b4b;
+    --color-indigo-700: #a5b4fc;
+    --color-emerald-300: #047857;
+    --color-emerald-700: #6ee7b7;
+    --color-red-600: #f87171;
   }
+  html[data-theme="dark"] .bg-white { background-color: #111827; }
+  html[data-theme="dark"] :is(.bg-gray-800, .bg-gray-900) {
+    background-color: #1f2937;
+    --color-gray-300: #d1d5db;
+    --color-gray-400: #9ca3af;
+  }
+  html[data-theme="dark"] :is(img[alt="DATIA"], img[alt="DATIA K12"], img[alt="Right At School"]) {
+    background: #fff;
+    padding: 6px;
+    border-radius: 6px;
+  }
+
+  /* Tailwind v4 utility classes compile to hard-coded hex values, so
+     the CSS-variable overrides above don't reach them. Repoint the gray
+     text utilities so dashboard labels stay readable in dark mode. */
+  html[data-theme="dark"] .text-gray-500 { color: #a8b0bd; }
+  html[data-theme="dark"] .text-gray-600 { color: #d1d5db; }
+  html[data-theme="dark"] .text-gray-700 { color: #e5e7eb; }
+  html[data-theme="dark"] .text-gray-800 { color: #f3f4f6; }
+  html[data-theme="dark"] .text-gray-900 { color: #f9fafb; }
+  html[data-theme="dark"] .hover\:text-gray-800:hover { color: #f3f4f6; }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* Printed pages always render in light mode. Reset every palette token
+   back to its light value so PDFs and prints stay readable on paper. */
+@media print {
+  html, html[data-theme="dark"] {
+    color-scheme: only light;
+    --background: #ffffff;
+    --foreground: #171717;
+    --page: #ffffff;
+    --surface: #ffffff;
+    --surface-muted: #f3f4f6;
+    --border-subtle: #f0f0f0;
+    --color-gray-50: #f9fafb;
+    --color-gray-100: #f3f4f6;
+    --color-gray-200: #e5e7eb;
+    --color-gray-300: #d1d5db;
+    --color-gray-400: #9ca3af;
+    --color-gray-500: #6b7280;
+    --color-gray-600: #4b5563;
+    --color-gray-700: #374151;
+    --color-gray-800: #1f2937;
+    --color-gray-900: #111827;
+    --color-blue-50: #eff6ff;
+    --color-blue-200: #bfdbfe;
+    --color-blue-400: #60a5fa;
+    --color-blue-500: #3b82f6;
+    --color-blue-600: #2563eb;
+    --color-blue-700: #1d4ed8;
+    --color-indigo-50: #eef2ff;
+    --color-indigo-700: #4338ca;
+    --color-emerald-300: #6ee7b7;
+    --color-emerald-700: #047857;
+    --color-red-600: #dc2626;
+  }
+  html[data-theme="dark"] .bg-white { background-color: #ffffff; }
 }

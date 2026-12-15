@@ -17,6 +17,7 @@ import {
   MapPin,
   BarChart2,
 } from "lucide-react";
+import DarkModeToggle from "./DarkModeToggle";
 
 const navItems = [
   { label: "Ecosystem Insights", icon: Globe, href: "/" },
@@ -89,6 +90,11 @@ export default function Sidebar() {
           );
         })}
       </nav>
+
+      {/* Dark mode toggle — below the nav */}
+      <div className="px-3 py-3 border-t border-gray-100">
+        <DarkModeToggle />
+      </div>
 
     </aside>
   );

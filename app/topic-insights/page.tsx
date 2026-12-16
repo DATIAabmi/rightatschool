@@ -83,13 +83,13 @@ function AvgTopicScoreChart({ rows, topicCol, scoreCol, districtCol, loading, se
     return <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: 80 }} className="text-gray-400 text-sm">No data</div>;
   }
 
-  const HDR: React.CSSProperties = { fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "#9ca3af" };
+  const HDR: React.CSSProperties = { fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--color-gray-400)" };
 
   return (
     <div style={{ padding: "14px 20px 10px" }}>
       <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-3">Average Score by Topic</p>
       {/* Headers */}
-      <div style={{ display: "grid", gridTemplateColumns: CHART_GRID, borderBottom: "1px solid #e5e7eb", paddingBottom: 5, marginBottom: 2 }}>
+      <div style={{ display: "grid", gridTemplateColumns: CHART_GRID, borderBottom: "1px solid var(--border-subtle)", paddingBottom: 5, marginBottom: 2 }}>
         <span style={HDR}>Topic</span>
         <span style={HDR}>Districts</span>
         <span style={HDR}>Score</span>
@@ -104,16 +104,16 @@ function AvgTopicScoreChart({ rows, topicCol, scoreCol, districtCol, loading, se
             onClick={() => onTopicClick(isSelected ? null : topic)}
             style={{
               display: "grid", gridTemplateColumns: CHART_GRID, alignItems: "center",
-              borderBottom: "1px solid #f3f4f6", padding: "5px 0",
+              borderBottom: "1px solid var(--border-subtle)", padding: "5px 0",
               cursor: "pointer",
-              background: isSelected ? "#eff6ff" : undefined,
+              background: isSelected ? "var(--color-blue-50)" : undefined,
               borderRadius: isSelected ? 4 : undefined,
             }}
             className="hover:bg-gray-50 transition-colors"
           >
-            <span style={{ fontSize: 12, color: isSelected ? "#1d4ed8" : "#374151", fontWeight: isSelected ? 600 : undefined, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: 16 }} title={topic}>{topic}</span>
-            <span style={{ fontSize: 12, color: "#6b7280", fontVariantNumeric: "tabular-nums" }}>{districtCount}</span>
-            <span style={{ fontSize: 12, fontWeight: 600, color: "#374151", fontVariantNumeric: "tabular-nums" }}>{score.toFixed(1)}</span>
+            <span style={{ fontSize: 12, color: isSelected ? "var(--color-blue-700)" : "var(--color-gray-700)", fontWeight: isSelected ? 600 : undefined, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: 16 }} title={topic}>{topic}</span>
+            <span style={{ fontSize: 12, color: "var(--color-gray-500)", fontVariantNumeric: "tabular-nums" }}>{districtCount}</span>
+            <span style={{ fontSize: 12, fontWeight: 600, color: "var(--color-gray-700)", fontVariantNumeric: "tabular-nums" }}>{score.toFixed(1)}</span>
             <div style={{ paddingRight: 8 }}>
               <div style={{ height: 8, background: "#f3f4f6", borderRadius: 4, overflow: "hidden" }}>
                 <div style={{ height: "100%", width: `${score}%`, backgroundColor: scoreColor(score), borderRadius: 4, transition: "width 0.3s ease" }} />
@@ -122,7 +122,7 @@ function AvgTopicScoreChart({ rows, topicCol, scoreCol, districtCol, loading, se
           </div>
         );
       })}
-      <p style={{ fontSize: 10, color: "#9ca3af", marginTop: 8, lineHeight: 1.5 }}>
+      <p style={{ fontSize: 10, color: "var(--color-gray-400)", marginTop: 8, lineHeight: 1.5 }}>
         Districts represents the number of unique districts researching each topic. Scores reflect average research intensity on a 0–100 scale.{selectedTopic ? " Click the highlighted row again to clear the filter." : " Click a topic to filter the table below."}
       </p>
     </div>

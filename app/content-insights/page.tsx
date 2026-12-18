@@ -129,7 +129,7 @@ function ChannelBreakdownTable({ rows, activeChannel, onChannelClick }: {
             <tr className="border-b border-gray-200">
               {headers.map((h, i) => (
                 <th key={h} className={`px-4 py-3 font-semibold whitespace-nowrap ${i === 0 ? "text-left" : "text-right"}`}
-                  style={{ color: "#111827" }}>
+                  style={{ color: "var(--foreground)" }}>
                   {h}
                 </th>
               ))}
@@ -146,7 +146,7 @@ function ChannelBreakdownTable({ rows, activeChannel, onChannelClick }: {
                   onClick={() => onChannelClick(isActive ? null : ch)}
                   className="border-b border-gray-100 cursor-pointer transition-colors"
                   style={{ backgroundColor: isActive ? color + "18" : undefined, opacity: dimmed ? 0.4 : 1 }}>
-                  <td className="px-4 py-3 text-left font-medium" style={{ color: isActive ? color : "#1f2937" }}>
+                  <td className="px-4 py-3 text-left font-medium" style={{ color: isActive ? color : "var(--foreground)" }}>
                     <span className="inline-flex items-center gap-2">
                       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
                       {ch}
@@ -342,7 +342,7 @@ function GatedContentTable({ campaign, dateStart, dateEnd, filterChannel }: { ca
                 {HEADERS.map((h) => (
                   <th key={h.label} onClick={() => handleSort(h.col)}
                     className={`sticky z-10 bg-white px-4 py-3 font-semibold whitespace-nowrap select-none border-b border-gray-200 ${h.col >= 0 ? "cursor-pointer hover:opacity-70" : ""} ${h.col === 3 || h.col === 4 ? "text-center" : h.col >= 5 ? "text-right" : "text-left"}`}
-                    style={{ color: "#111827", top: titleBarHeight }}>
+                    style={{ color: "var(--foreground)", top: titleBarHeight }}>
                     <span className={`inline-flex items-center gap-1 ${h.col === 3 || h.col === 4 ? "justify-center" : h.col >= 5 ? "justify-end" : "justify-start"}`}>
                       {h.label}
                       {h.col >= 0 && (
@@ -368,7 +368,7 @@ function GatedContentTable({ campaign, dateStart, dateEnd, filterChannel }: { ca
                   <td className="px-4 py-3">
                     {row[2] ? (
                       <a href={String(row[2])} target="_blank" rel="noopener noreferrer"
-                        className="inline-flex items-start gap-1 text-blue-600 hover:text-blue-800 hover:underline font-medium leading-snug">
+                        className="inline-flex items-start gap-1 text-blue-600 dark:text-white hover:text-blue-800 dark:hover:text-sky-200 hover:underline font-medium leading-snug">
                         {String(row[1] ?? "")}
                         <ExternalLink size={12} className="mt-0.5 shrink-0" />
                       </a>

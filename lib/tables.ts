@@ -22,11 +22,14 @@ export const CLIENT_ADVERTISER = "RIGHT AT SCHOOL";
 
 /**
  * SQL LIKE pattern for the RAS IO on `ecdi_dashboard_campaign.campaign_name`.
- * Confirmed 2026-11-29 via /api/debug-ecdi: every RAS row has
- * `io:rightatschool2025` in the campaign_name (NOT the 11564.k12.gen pattern
- * CourseMojo/Rethinked use).
+ *
+ * Switched to `%11564.K12.GEN%` on 2026-12-20 (Terry) — this is the canonical
+ * identifier shared across email_event_datia, ecdi_lead_activity, bombora,
+ * and now dashboard_campaign (previously dashboard_campaign used an
+ * `io:rightatschool2025` tag; CourseMojo/Rethinked already use the K12.GEN
+ * identifier so RAS is now aligned).
  */
-export const CLIENT_CAMPAIGN_NAME_PATTERN = "%rightatschool2025%";
+export const CLIENT_CAMPAIGN_NAME_PATTERN = "%11564.K12.GEN%";
 
 /**
  * UI campaign label → `campaign_name` LIKE pattern mapping.
@@ -54,6 +57,29 @@ export const DASHBOARD_CAMPAIGN_TABLE = t("stg_ecdi_dashboard", "ecdi_dashboard_
 export const DASHBOARD_CAMPAIGN_FACT  = DASHBOARD_CAMPAIGN_TABLE;
 
 /**
+ * Campaign metadata source-of-truth. One row per (advertiser, market, phase):
+ *
+ *   campaign_resource_id | campaign_io    | campaign_phase | advertiser      | market | campaign_start_date | campaign_end_date | impression_goal | lead_goal
+ *   11564.K12.GEN-C7     | 11564.K12.GEN  | C7             | RIGHT AT SCHOOL | K12    | 2026-07-01          | 2026-12-31        | 600000          | 600
+ *
+ * Used by `/api/campaigns` to build the campaign dropdown (label + date
+ * window + goals) at runtime, so the UI no longer carries hardcoded
+ * CAMPAIGNS / CAMPAIGN_GOALS lists that silently drift from reality.
+ */
+export const CAMPAIGN_RESOURCES_TABLE = t("stg_ecdi_campaign_resource", "ecdi_campaign_resources_master");
+
+/**
+ * Per-phase campaign resource row — one per `11564.K12.GEN-C<N>` — with
+ * the `ad_set` nested array holding the `resource_id`s that scope rows on
+ * `ecdi_dashboard_campaign.ad_set_id`. Also carries the phase's
+ * campaign_start_date / campaign_end_date, which is the correct date
+ * window for the dashboard-level date BETWEEN filter (per Terry
+ * 2026-12-20). This is the canonical scope for Ecosystem / Content
+ * Insights metrics — advertiser + campaign_name LIKE was retired.
+ */
+export const CAMPAIGN_RESOURCES_SCOPED_TABLE = t("stg_ecdi_campaign_resource", "ecdi_campaign_resources");
+
+/**
  * Per-recipient email event stream. `om_email_opens` doesn't carry RAS data
  * on `ecdi_dashboard_campaign`, so email engagement comes from here instead.
  * Every RAS row is tagged with `campaign_key_1` =
@@ -63,6 +89,14 @@ export const DASHBOARD_CAMPAIGN_FACT  = DASHBOARD_CAMPAIGN_TABLE;
  */
 export const EMAIL_EVENT_DATIA_TABLE = t("stg_ecdi_email", "email_event_datia");
 export const EMAIL_EVENT_KEY_PATTERN  = "%11564.K12.GEN%";
+
+/**
+ * LiveLens per-event stream. Carries newer Bombora topic + engagement data
+ * that hasn't landed in the bulk GCS dump yet. Row has an `additional_data`
+ * JSON blob keyed on $.Topic_Name / $.Composite_Score / $.Domain / $.State /
+ * $.Company and $.campaign_key_1 / $.campaign_key_2 / own event_date column.
+ */
+export const LIVELENS_EVENTS_TABLE = t("stg_ecdi_livelens", "ecdi_livelens_events");
 
 /** Extract the lowercase short code ("c7") from a UI campaign label. */
 export function campaignShortCodeLower(label: string): string {
@@ -102,6 +136,18 @@ export const LEGACY_SCORING_TABLE =
   `\`${PROJECT}.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring\``;
 
 /**
+ * RAS AI Signals sheet — a raw Google Sheet (articles, bids/RFPs, school
+ * board minutes) synced into BigQuery. It is NOT part of the ECDI model
+ * (every dashboard has its own sheet), so it stays here as-is.
+ *
+ * Columns used by Intent Report: organization, domain, state, campaign,
+ * date, category, keywords, source, source_link, signal_analysis,
+ * source_text, strength.
+ */
+export const SIGNALS_SHEET_TABLE =
+  `\`${PROJECT}.raw_google_sheet.raw_ebcg_right_at_schools_2025\``;
+
+/**
  * SQL fragment to scope an `ecdi_dashboard_campaign` query to RAS rows.
  * Begins with ` AND ` so it chains after `WHERE 1=1`.
  */
@@ -109,12 +155,107 @@ export const advertiserScope = (): string =>
   ` AND advertiser = '${CLIENT_ADVERTISER}' AND LOWER(campaign_name) LIKE '${CLIENT_CAMPAIGN_NAME_PATTERN.toLowerCase()}'`;
 
 /**
- * SQL fragment that narrows by a specific RAS campaign (from the UI dropdown
- * label like "C7: July 2026 - December 2026"). Returns "" if the label isn't
- * mapped — caller should treat that as "no filter" / return nulls.
+ * Builds the canonical ad_set_id scope for an `ecdi_dashboard_campaign`
+ * query narrowed to a single RAS phase (Terry's 2026-12-20 directive).
+ *
+ * For a phase like "C7" it emits CTEs that read
+ * `ecdi_campaign_resources` where `campaign_resource_id =
+ * '11564.K12.GEN-C7'`, unnest the `ad_set[]` array, and expose the phase's
+ * `campaign_start_date` / `campaign_end_date`. The caller then filters
+ * dashboard_campaign rows to those ad_set_ids and that date window.
+ *
+ * Returns `{ ctes: "", where: "" }` when phase is unknown — caller falls
+ * back to the broad `advertiserScope()` + `CLIENT_CAMPAIGN_NAME_PATTERN`
+ * scope so multi-phase rollups still work.
+ *
+ * Usage pattern:
+ *   const { ctes, where } = rasAdSetScope(phase, "c");  // c = table alias
+ *   const sql = `${ctes} SELECT ... FROM ${DASHBOARD_CAMPAIGN_FACT} c WHERE 1=1 ${where}`;
+ */
+export interface AdSetScope {
+  /** `WITH ... AS (...)` preamble, empty string when no phase. */
+  ctes: string;
+  /** `AND ...` WHERE fragment, empty string when no phase. */
+  where: string;
+}
+export function rasAdSetScope(phase: string, tableAlias: string = ""): AdSetScope {
+  const upper = phase.trim().toUpperCase();
+  if (!/^C\d+$/.test(upper)) return { ctes: "", where: "" };
+  const resourceId = `11564.K12.GEN-${upper}`;
+  const prefix = tableAlias ? `${tableAlias}.` : "";
+  const ctes = `WITH phase_resource AS (
+    SELECT campaign_start_date, campaign_end_date, ad_set
+    FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
+    WHERE campaign_resource_id = '${resourceId}'
+    LIMIT 1
+  ),
+  phase_ad_set_ids AS (
+    SELECT ads.resource_id AS id
+    FROM phase_resource, UNNEST(ad_set) ads
+  )`;
+  const where = ` AND ${prefix}ad_set_id IN (SELECT id FROM phase_ad_set_ids)
+    AND ${prefix}date BETWEEN (SELECT campaign_start_date FROM phase_resource)
+                          AND (SELECT campaign_end_date   FROM phase_resource)`;
+  return { ctes, where };
+}
+
+/** Extract phase code ("C7") from a UI campaign label; returns "" when unknown. */
+export function campaignPhase(label: string): string {
+  return label.match(/^(C\d+)/i)?.[1]?.toUpperCase() ?? "";
+}
+
+/**
+ * SQL fragment that narrows by a specific RAS campaign (from the UI
+ * dropdown label like "C7: July 2026 - December 2026").
+ *
+ * Keys the lookup on the phase code extracted from the label ("C7"),
+ * NOT the full label string. The live `/api/campaigns` fetch generates
+ * labels via `buildLabel` which can format slightly differently from
+ * the fallback seed ("C7: Jul - December 2026" vs "C7: July 2026 -
+ * December 2026"), and keying on the full label silently dropped the
+ * filter — the query then summed every RAS campaign under what the UI
+ * presented as a single-campaign tile.
+ *
+ * Returns "" when the phase code isn't mapped — caller should treat
+ * that as "no filter" / return nulls.
  */
 export const campaignNameFilter = (label: string): string => {
-  const pattern = CAMPAIGN_NAME_FILTERS[label];
+  const phase = label.match(/^(C\d+)/i)?.[1]?.toUpperCase();
+  if (!phase) return "";
+  const pattern = CAMPAIGN_PHASE_FILTERS[phase];
   if (!pattern) return "";
   return ` AND LOWER(campaign_name) LIKE '${pattern.toLowerCase()}'`;
+};
+
+/**
+ * SQL expression that evaluates a dashboard_campaign row's campaign_name
+ * back to its C# short-code label ("C1".."C7"). Used by Content Insights
+ * (q205) so the per-asset Campaign column can STRING_AGG a human label
+ * from the LIKE-pattern-matched campaign_name.
+ */
+export const CAMPAIGN_PHASE_FILTERS: Record<string, string> = Object.fromEntries(
+  Object.entries(CAMPAIGN_NAME_FILTERS)
+    .map(([label, pattern]): [string, string] | null => {
+      const phase = label.match(/^(C\d+)/)?.[1];
+      return phase && pattern ? [phase, pattern] : null;
+    })
+    .filter((e): e is [string, string] => e !== null),
+);
+
+/** SQL predicate on `campaign_name` for a single C# phase. "" when unknown. */
+export const campaignPhaseFilter = (phase: string): string => {
+  const pattern = CAMPAIGN_PHASE_FILTERS[phase.toUpperCase()];
+  if (!pattern) return "";
+  return ` AND LOWER(campaign_name) LIKE '${pattern.toLowerCase()}'`;
+};
+
+export const campaignNameToPhaseExpr = (columnExpr: string): string => {
+  const whens = Object.entries(CAMPAIGN_NAME_FILTERS)
+    .filter(([, pattern]) => pattern !== "")
+    .map(([label, pattern]) => {
+      const phase = label.match(/^(C\d+)/)?.[1] ?? label;
+      return `WHEN LOWER(${columnExpr}) LIKE '${pattern.toLowerCase()}' THEN '${phase}'`;
+    })
+    .join("\n    ");
+  return `CASE\n    ${whens}\n    ELSE NULL\n  END`;
 };

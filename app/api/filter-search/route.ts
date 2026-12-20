@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import { JOB_FUNCTION_CATEGORIES, normalizeJobTitle } from "@/lib/jobFunctionCategories";
-import { BOMBORA_CAMPAIGN_IO } from "@/lib/tables";
+import { CLIENT_CAMPAIGN_NAME_PATTERN } from "@/lib/tables";
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
@@ -34,12 +34,15 @@ export async function GET(req: NextRequest) {
   const field = searchParams.get("field") ?? "";
   const q = (searchParams.get("q") ?? "").trim();
 
-  // Identifier dropdown — single value (campaign_io) that echoes the
-  // canonical RAS identifier "11564.K12.GEN". Mirrors the Stepping Stones
-  // "Segment" filter shape; a future multi-IO scenario just drops in a
-  // second entry without a UI change.
+  // Identifier dropdown — single value that echoes the canonical RAS
+  // identifier used to scope `ecdi_dashboard_campaign` ("rightatschool2025").
+  // Mirrors the Stepping Stones "Segment" filter shape; a future multi-IO
+  // scenario just drops in a second entry without a UI change. BOMBORA_CAMPAIGN_IO
+  // ("11564.K12.GEN") is a separate key used only to scope Bombora signals
+  // + the email_event_datia / lead_activity tables, and isn't what users
+  // recognize this account by.
   if (field === "identifier") {
-    const values = [BOMBORA_CAMPAIGN_IO];
+    const values = [CLIENT_CAMPAIGN_NAME_PATTERN.replace(/%/g, "")];
     const filtered = q
       ? values.filter((v) => v.toLowerCase().includes(q.toLowerCase()))
       : values;

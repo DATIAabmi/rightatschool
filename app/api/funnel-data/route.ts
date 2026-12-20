@@ -6,8 +6,9 @@ import {
   EMAIL_EVENT_KEY_PATTERN,
   LEAD_ACTIVITY_TABLE,
   advertiserScope,
-  campaignNameFilter,
+  campaignPhase,
   campaignShortCodeLower,
+  rasAdSetScope,
 } from "@/lib/tables";
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
@@ -17,23 +18,27 @@ const DB_ID = 34;
 // ─── RAS Ecosystem Insights (home) data sources — all on ECDI ────────────────
 //
 // Impressions / Clicks / Engagements / CTR → stg_ecdi_dashboard.ecdi_dashboard_campaign
-//   scoped by advertiser='RIGHT AT SCHOOL' + campaign_name LIKE pattern
-//   (+ per-C# narrowing via CAMPAIGN_NAME_FILTERS in lib/tables.ts).
+//   scoped per Terry 2026-12-20: resolve the phase's ad_set resource IDs
+//   from `ecdi_campaign_resources` (`campaign_resource_id =
+//   '11564.K12.GEN-C<N>'` → `UNNEST(ad_set)` → `resource_id`), then filter
+//   dashboard_campaign on `ad_set_id IN (...)` AND
+//   `date BETWEEN campaign_start_date AND campaign_end_date` pulled from
+//   the same resource row. This retires the old advertiser +
+//   campaign_name LIKE scope, which summed every phase's rows (C7 showed
+//   509,738 impressions instead of the correct 556,455).
+//
+//   When no phase is picked the fallback is the broad K12.GEN
+//   campaign_name scope, so multi-phase rollups still work.
 //
 //   Engagements = COALESCE(SUM(clicks), 0) + COUNT(*) on email_event_datia.
-//   The legacy ad-performance table stacked ad clicks and email opens into a
-//   single `clicks` column; ECDI splits them, so we sum both to match
-//   (e.g. C7: 6,798 ad clicks + 3,416 email opens = 10,214 engagements →
-//   10,214 / 500,738 = 2.04% CTR).
+//   The legacy ad-performance table stacked ad clicks and email opens into
+//   a single `clicks` column; ECDI splits them, so we sum both to match.
 //
 // Engaged Users → email_event_datia COUNT(DISTINCT email) scoped by
-//   campaign_key_1 LIKE '%11564.K12.GEN%' + additional_data.$.Campaign = '<c#>'
-//   (CourseMojo definition). Verified 2026-11-29 within ±1 of legacy on 6/7
-//   campaigns; C5 drops by 81 users / −0.9% (users with non-email engagement).
+//   campaign_key_1 LIKE '%11564.K12.GEN%' + additional_data.$.Campaign = '<c#>'.
 //
 // Leads → ecdi_lead_activity COUNT(DISTINCT la.email) scoped by
 //   campaign_key_1 LIKE '%11564.K12.GEN%' + campaign_key_2 = '<c#>'.
-//   Verified 2026-11-29: exact match to legacy on all 7 campaigns.
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 type FunnelResult = { impressions: unknown; engagements: unknown; ctr: unknown; engagedUsers: unknown; leads: unknown };
@@ -58,13 +63,20 @@ async function runSQL(sql: string): Promise<unknown[] | null> {
 }
 
 async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateEnd: string, assets: string[]): Promise<FunnelResult> {
-  // ─── ECDI dashboard_campaign scoping ────────────────────────────────────
-  const dcScope    = advertiserScope() + campaignNameFilter(campaign);
-  const dcDate     = dateStart && dateEnd ? ` AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}` : "";
-  const dcAsset    = assets.length
-    ? ` AND LOWER(asset_code) IN (${assets.map((a) => sqlStr(a.toLowerCase())).join(", ")})`
+  // ─── ECDI dashboard_campaign scoping (per-phase ad_set_id lookup) ───────
+  // When a phase is picked, resolve its ad_set resource IDs + date window
+  // from `ecdi_campaign_resources` and filter dashboard_campaign on those.
+  // When no phase is picked, fall back to the broad K12.GEN scope so a
+  // multi-campaign rollup across all phases still works.
+  const phase = campaignPhase(campaign);
+  const scope = rasAdSetScope(phase, "c");
+  const dcScope = scope.where || advertiserScope().replace(/\badvertiser\b/, "c.advertiser").replace(/\bcampaign_name\b/, "c.campaign_name");
+  const dcDate  = dateStart && dateEnd ? ` AND c.date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}` : "";
+  const dcAsset = assets.length
+    ? ` AND LOWER(c.asset_code) IN (${assets.map((a) => sqlStr(a.toLowerCase())).join(", ")})`
     : "";
-  const dcWhere    = `WHERE 1=1${dcScope}${dcDate}${dcAsset}`;
+  const dcWhere = `WHERE 1=1${dcScope}${dcDate}${dcAsset}`;
+  const dcPreamble = scope.ctes;
 
   // ─── Shared short-code narrowing (c1…c7) ────────────────────────────────
   const shortCode = campaignShortCodeLower(campaign);
@@ -103,8 +115,8 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
       ${leadsCampaignClause}`;
 
   const [r_imp, r_clk, r_emo, r_egu, r_leads] = await Promise.all([
-    runSQL(`SELECT SUM(impressions) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
-    runSQL(`SELECT COALESCE(SUM(clicks), 0) FROM ${DASHBOARD_CAMPAIGN_FACT} ${dcWhere}`),
+    runSQL(`${dcPreamble} SELECT SUM(c.impressions) FROM ${DASHBOARD_CAMPAIGN_FACT} c ${dcWhere}`),
+    runSQL(`${dcPreamble} SELECT COALESCE(SUM(c.clicks), 0) FROM ${DASHBOARD_CAMPAIGN_FACT} c ${dcWhere}`),
     runSQL(emailOpensSql),
     runSQL(engagedUsersSql),
     runSQL(leadsSql),

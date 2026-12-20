@@ -1,27 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
+import {
+  ACCOUNT_FIRMOGRAPHIC_TABLE,
+  BOMBORA_CAMPAIGN_IO,
+  BOMBORA_TOPICS_TABLE,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
+  EXPERIENCE_DETAIL_TABLE,
+  LEAD_ACTIVITY_TABLE,
+  SIGNALS_SHEET_TABLE,
+  SIGNALS_TITLE_PATTERN,
+} from "@/lib/tables";
 
 export const maxDuration = 60;
 
-const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
-const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
-const DB_ID = 34;
-const TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
-const SIGNALS_TABLE = "`prj-datia-prod-e530.raw_google_sheet.raw_ebcg_right_at_schools_2025`";
+// ─── Intent Report — ECDI port (2026-12-19) ──────────────────────────────────
+// Rewritten off prod_cbl_rightatschool_2025_scoring onto the shared DATIA
+// ECDI model using the same `all_domains` UNION anchor as q405 (Engaged
+// Users By District):
+//
+//   • ecdi_lead_activity               → Leads + per-lead download count
+//                                         + LastActivity
+//   • ecdi_experience_detail           → Signals (Intel = Y)
+//   • email_event_datia                → Engagements + Engaged Users
+//   • stg_bombora.stg_bombora_topics_gcs → Topic Insights Y/N + max score
+//   • ecdi_account_firmographic        → canonical District + State
+//   • raw signals Google Sheet         → AccountIntel (unchanged, not ECDI)
+//
+// Output row shape unchanged so app/intent-report/page.tsx and the
+// drill-through card keep working:
+//   District, Domain, State, Campaign, Intel, AccountIntel,
+//   TopicInsights, Engagements, EngagedUsers, Leads, IntentScore, Trend,
+//   LastActivity
+//
+// Score Trend has no ECDI equivalent (there was a cumulative_score_trend
+// column on the legacy scoring batch), so it is hardcoded to 0 — same
+// decision q405 made.
+
+const METABASE_URL = (process.env.NEXT_PUBLIC_METABASE_URL ?? "").replace(/\/+$/, "");
+const API_KEY      = process.env.METABASE_ADMIN_API_KEY!;
+const DB_ID        = 34;
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_TTL_MS = 30 * 60 * 1000;
-// Bump when the SQL template changes so warm-lambda caches drop stale results.
-const CACHE_VERSION = "ri-v6-latest-activity-not-future";
+const CACHE_VERSION = "ri-ecdi-v1-2026-12-19";
 
 interface DistrictRow {
   District: string;
   Domain: string;
   State: string;
   Campaign: string;
-  Intel: string;          // legacy SBM_Y_N flag (kept for export + any consumers)
-  AccountIntel: string;   // raw signals sheet match (org name OR shared domain)
-  TopicInsights: string;  // Bombora topic data present in engagement array
+  Intel: string;
+  AccountIntel: string;
+  TopicInsights: string;
   Engagements: number;
   EngagedUsers: number;
   Leads: number;
@@ -36,9 +67,12 @@ const inflight = new Map<string, Promise<DistrictRow[]>>();
 function parseList(v: string | null): string[] {
   return (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
-
 function sqlStr(v: string): string {
   return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+function toCampaignCode(v: string): string | null {
+  const m = v.match(/^(C\d+)/i);
+  return m ? m[1].toUpperCase() : null;
 }
 
 async function fetchData(
@@ -47,159 +81,293 @@ async function fetchData(
   dateStart: string,
   dateEnd: string,
 ): Promise<DistrictRow[]> {
-  const where: string[] = [
-    "topic_district IS NOT NULL",
-    "topic_district != ''",
-  ];
+  const hasDate = !!(dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd));
+  const codesUpper = campaigns
+    .map(toCampaignCode)
+    .filter((c): c is string => c !== null);
 
-  if (campaigns.length) where.push(`abm_campaign IN (${campaigns.map(sqlStr).join(", ")})`);
-  if (states.length) where.push(`state IN (${states.map(sqlStr).join(", ")})`);
-  if (dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd)) {
-    where.push(`DATE(date_max_for_intent_scoring) BETWEEN '${dateStart}' AND '${dateEnd}'`);
-  }
-
-  // Scope signals the same way the main row is scoped by campaign, so Account
-  // Intel reflects only signals tied to the campaigns currently in view. The
-  // signals sheet's own column is `campaign`.
-  const signalsWhere = campaigns.length
-    ? `WHERE UPPER(TRIM(campaign)) IN (${campaigns.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
+  // Per-source campaign scope clauses — the same pattern q405 uses.
+  const laDateClause = hasDate
+    ? `AND la.last_active_date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const laCampaignClause = codesUpper.length
+    ? `AND UPPER(a.campaign_key_2) IN (${codesUpper.map(sqlStr).join(",")})`
+    : "";
+  const sigCampaignClause = codesUpper.length
+    ? `AND UPPER(custom_Campaign) IN (${codesUpper.map(sqlStr).join(",")})`
+    : "";
+  const emailCampaignClause = codesUpper.length
+    ? `AND UPPER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) IN (${codesUpper.map(sqlStr).join(",")})`
+    : "";
+  const emailDateClause = hasDate
+    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const bomboraCampaignClause = codesUpper.length
+    ? `AND UPPER(campaign_key_2) IN (${codesUpper.map(sqlStr).join(",")})`
     : "";
 
-  // Same campaign scope, as a bare condition (no WHERE prefix) for composing
-  // into a WHERE that may already carry state/date filters.
-  const signalsCampaignCond = campaigns.length
-    ? `UPPER(TRIM(campaign)) IN (${campaigns.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
+  // Reported-Campaign label logic from q405.
+  const reportedCamp = codesUpper.length === 1 ? sqlStr(codesUpper[0]) : "NULL";
+
+  // State filter (post-aggregation on canonical State column).
+  const stateFilter = states.length
+    ? `WHERE UPPER(State) IN (${states.map((s) => sqlStr(s.toUpperCase())).join(",")})`
+    : "";
+
+  // Signals-sheet campaign/state/date clauses (the sheet has its own
+  // `campaign` column holding "C1".."C9"-style codes).
+  const signalsCampaignCond = codesUpper.length
+    ? `UPPER(TRIM(campaign)) IN (${codesUpper.map(sqlStr).join(",")})`
     : "";
   const signalsStateCond = states.length
-    ? `UPPER(TRIM(state)) IN (${states.map((s) => sqlStr(s.toUpperCase())).join(", ")})`
+    ? `UPPER(TRIM(state)) IN (${states.map((s) => sqlStr(s.toUpperCase())).join(",")})`
     : "";
-  const signalsDateCond = (dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd))
-    ? `SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(CAST(date AS STRING), 1, 10)) BETWEEN DATE '${dateStart}' AND DATE '${dateEnd}'`
+  const signalsDateCond = hasDate
+    ? `SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(CAST(date AS STRING), 1, 10)) BETWEEN DATE ${sqlStr(dateStart)} AND DATE ${sqlStr(dateEnd)}`
     : "";
-  const signalOnlyConds = [signalsCampaignCond, signalsStateCond, signalsDateCond].filter(Boolean);
-  const signalOnlyWhere = signalOnlyConds.length ? `WHERE ${signalOnlyConds.join(" AND ")}` : "";
+  const signalsConds = [signalsCampaignCond, signalsStateCond, signalsDateCond].filter(Boolean);
+  const signalOnlyWhere = signalsConds.length ? `WHERE ${signalsConds.join(" AND ")}` : "";
+  const signalsSheetCampaignWhere = signalsCampaignCond ? `WHERE ${signalsCampaignCond}` : "";
 
-  // Same org-name normalization the per-district card uses: strip trailing
-  // ", XX" state suffix and every apostrophe variant (Sheets autocorrects ' →
-  // '), with plain REPLACE for the apostrophes to avoid regex class edge cases.
+  // Same org-name normalization the per-district card uses.
   const normalizeExpr = (col: string) =>
-    `UPPER(TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REGEXP_REPLACE(IFNULL(${col}, ''), r",\\s*[A-Z]{2}\\s*$", ""), "'", ""), "‘", ""), "’", ""), "\`", "")))`;
+    `UPPER(TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REGEXP_REPLACE(IFNULL(${col}, ''), r",\\s*[A-Z]{2}\\s*$", ""), "'", ""), "\u2018", ""), "\u2019", ""), "\`", "")))`;
 
   const sql = `
-WITH signals_orgs AS (
+WITH
+-- ─── Leads + downloads + last activity per lead-domain ──────────────
+re_leads AS (
+  SELECT
+    la.email,
+    LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)]) AS email_domain,
+    COUNT(*) AS dl,
+    MAX(la.last_active_date) AS last_lead_date,
+    STRING_AGG(DISTINCT UPPER(a.campaign_key_2), ', ' ORDER BY UPPER(a.campaign_key_2)) AS lead_campaigns
+  FROM ${LEAD_ACTIVITY_TABLE} la,
+       UNNEST(la.lead_activity) a
+  WHERE la.email IS NOT NULL
+    AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    ${laDateClause}
+    ${laCampaignClause}
+  GROUP BY la.email
+),
+account_leads AS (
+  SELECT email_domain,
+         COUNT(DISTINCT email)                     AS lead_count,
+         SUM(dl)                                   AS downloads,
+         MAX(last_lead_date)                       AS last_lead_date,
+         STRING_AGG(DISTINCT lead_campaigns, ', ') AS lead_campaigns
+  FROM re_leads
+  GROUP BY email_domain
+),
+
+-- ─── Signals (Intel Y/N) + last signal date per domain ──────────────
+signals_by_account AS (
+  SELECT
+    custom_account_id AS account_id,
+    LOWER(SPLIT(APPROX_TOP_COUNT(custom_Domain, 1)[OFFSET(0)].value, '/')[SAFE_OFFSET(0)]) AS signal_domain,
+    COUNT(*)                                           AS signal_count,
+    MAX(DATE(custom_date))                             AS last_signal_date,
+    STRING_AGG(DISTINCT UPPER(custom_Campaign), ', ')  AS signal_campaigns
+  FROM ${EXPERIENCE_DETAIL_TABLE}
+  WHERE custom_account_id IS NOT NULL AND custom_account_id != ''
+    AND custom_spreadsheet_title LIKE ${sqlStr(SIGNALS_TITLE_PATTERN)}
+    ${sigCampaignClause}
+  GROUP BY account_id
+),
+signals_by_domain AS (
+  SELECT signal_domain                              AS email_domain,
+         SUM(signal_count)                          AS signal_count,
+         MAX(last_signal_date)                      AS last_signal_date,
+         STRING_AGG(DISTINCT signal_campaigns, ', ') AS signal_campaigns
+  FROM signals_by_account
+  WHERE signal_domain IS NOT NULL AND signal_domain != ''
+  GROUP BY signal_domain
+),
+
+-- ─── Email engagements + engaged users + last email per domain ──────
+email_engagements AS (
+  SELECT
+    LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Domain')) AS email_domain,
+    COUNT(*)                                                 AS email_opens,
+    COUNT(DISTINCT JSON_EXTRACT_SCALAR(additional_data, '$.Email_Address'))
+      + COUNTIF(JSON_EXTRACT_SCALAR(additional_data, '$.Email_Address') IS NULL)
+                                                             AS engaged_emails,
+    MAX(DATE(event_dt_tm))                                   AS last_email_date
+  FROM ${EMAIL_EVENT_DATIA_TABLE}
+  WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND JSON_EXTRACT_SCALAR(additional_data, '$.Domain') IS NOT NULL
+    AND TRIM(JSON_EXTRACT_SCALAR(additional_data, '$.Domain')) != ''
+    ${emailCampaignClause}
+    ${emailDateClause}
+  GROUP BY email_domain
+),
+
+-- ─── Bombora topic cohorts (TopicInsights = Y) + score + bombora org
+bombora_accounts AS (
+  SELECT
+    LOWER(TRIM(Domain))                                AS email_domain,
+    ROUND(MAX(SAFE_CAST(Composite_Score AS FLOAT64)))  AS max_topic_score,
+    MAX(NULLIF(INITCAP(TRIM(Company_Name)), ''))       AS bombora_org,
+    MAX(NULLIF(UPPER(TRIM(HQ_State)), ''))             AS bombora_state,
+    MAX(DATE(file_date))                               AS last_bombora_date
+  FROM ${BOMBORA_TOPICS_TABLE}
+  WHERE campaign_io = ${sqlStr(BOMBORA_CAMPAIGN_IO)}
+    AND Domain IS NOT NULL AND Topic_Name IS NOT NULL
+    AND TRIM(Domain) != ''
+    ${bomboraCampaignClause}
+  GROUP BY email_domain
+),
+
+-- ─── Union every domain any source saw ───────────────────────────────
+all_domains AS (
+  SELECT email_domain FROM signals_by_domain WHERE email_domain IS NOT NULL AND email_domain != ''
+  UNION DISTINCT
+  SELECT email_domain FROM account_leads     WHERE email_domain IS NOT NULL AND email_domain != ''
+  UNION DISTINCT
+  SELECT email_domain FROM email_engagements WHERE email_domain IS NOT NULL AND email_domain != ''
+  UNION DISTINCT
+  SELECT email_domain FROM bombora_accounts  WHERE email_domain IS NOT NULL AND email_domain != ''
+),
+
+-- ─── Canonical District/State per domain ─────────────────────────────
+firm_by_domain AS (
+  SELECT LOWER(SPLIT(domain, '/')[SAFE_OFFSET(0)]) AS email_domain,
+         MAX(NULLIF(TRIM(organization), ''))       AS organization,
+         MAX(NULLIF(UPPER(TRIM(state)), ''))       AS state
+  FROM ${ACCOUNT_FIRMOGRAPHIC_TABLE}
+  WHERE domain IS NOT NULL AND domain != ''
+  GROUP BY email_domain
+),
+
+-- ─── Google Sheet signals (AccountIntel) ─────────────────────────────
+signals_orgs AS (
   SELECT DISTINCT ${normalizeExpr("organization")} AS org_up
-  FROM ${SIGNALS_TABLE}
-  ${signalsWhere}
+  FROM ${SIGNALS_SHEET_TABLE}
+  ${signalsSheetCampaignWhere}
 ),
 signals_domains AS (
   SELECT DISTINCT LOWER(TRIM(domain)) AS dom
-  FROM ${SIGNALS_TABLE}
-  ${signalsWhere}${signalsWhere ? " AND " : "WHERE "}domain IS NOT NULL AND domain != ''
+  FROM ${SIGNALS_SHEET_TABLE}
+  ${signalsSheetCampaignWhere}${signalsSheetCampaignWhere ? " AND " : "WHERE "}domain IS NOT NULL AND domain != ''
 ),
--- (district, domain) cohorts that have any Bombora topic data in their
--- engagement[] array — RAS has no separate Bombora table, so topics live
--- inside UNNEST(engagement).
-topic_cohorts AS (
-  SELECT DISTINCT topic_district AS district,
-                  IFNULL(LOWER(TRIM(email_domain)), '') AS dom
-  FROM ${TABLE}, UNNEST(engagement) AS e
-  WHERE topic_district IS NOT NULL AND topic_district != ''
-    AND e.bombora_score IS NOT NULL
-    AND e.topics IS NOT NULL
-    AND LOWER(TRIM(e.topics)) != 'null'
-    AND TRIM(e.topics) != ''
-),
-agg AS (
+
+-- ─── Per-domain rows ─────────────────────────────────────────────────
+raw_rows AS (
   SELECT
-    topic_district AS District,
-    IFNULL(email_domain, '') AS Domain,
-    ANY_VALUE(state) AS State,
-    ANY_VALUE(CONCAT('C', CAST(abm_campaign_num AS STRING))) AS Campaign,
-    IF(MAX(CASE WHEN SBM_Y_N = 'Y' THEN 1 ELSE 0 END) = 1, 'Y', 'N') AS Intel,
-    SUM(IFNULL(SAFE_CAST(engagements AS FLOAT64), 0)) AS Engagements,
-    COUNT(CASE WHEN SAFE_CAST(engagements AS FLOAT64) > 0 THEN 1 ELSE NULL END) AS EngagedUsers,
-    COUNT(NULLIF(CAST(leads AS STRING), '')) AS Leads,
-    SUM(IFNULL(SAFE_CAST(cumulative_score AS FLOAT64), 0)) AS IntentScore,
-    SUM(IFNULL(SAFE_CAST(cumulative_score_trend AS FLOAT64), 0)) AS Trend,
-    -- Latest Activity: a real activity date can't be in the future. The
-    -- RAS pipeline stamps a campaign-end sentinel (2026-12-31) on every
-    -- district, which would otherwise win every MAX; the CASE drops any
-    -- future-dated row so the newest real engagement wins instead.
-    FORMAT_DATE('%Y-%m-%d', MAX(CASE WHEN DATE(date_max_for_intent_scoring) <= CURRENT_DATE() THEN DATE(date_max_for_intent_scoring) END)) AS LastActivity
-  FROM ${TABLE}
-  WHERE ${where.join("\n    AND ")}
-  GROUP BY topic_district, IFNULL(email_domain, '')
+    TRIM(COALESCE(firm.organization, ba.bombora_org, ad.email_domain)) AS District,
+    ad.email_domain                                                     AS Domain,
+    COALESCE(firm.state, ba.bombora_state, '')                          AS State,
+    COALESCE(
+      ${reportedCamp},
+      sd.signal_campaigns,
+      al.lead_campaigns,
+      'C1'
+    )                                                                   AS Campaign,
+    IF(sd.email_domain IS NOT NULL, 'Y', 'N')                           AS Intel,
+    IF(ba.email_domain IS NOT NULL, 'Y', 'N')                           AS TopicInsights,
+    COALESCE(ee.email_opens, 0)                                         AS Engagements,
+    GREATEST(
+      COALESCE(ee.engaged_emails, 0),
+      IF(COALESCE(ee.email_opens, 0) > 0, 1, 0)
+    )                                                                   AS EngagedUsers,
+    COALESCE(al.lead_count, 0)                                          AS Leads,
+    COALESCE(al.downloads, 0)                                           AS Downloads,
+    GREATEST(
+      CAST(
+        COALESCE(sd.signal_count, 0) * 10
+        + COALESCE(ee.email_opens, 0) * 5
+        + COALESCE(al.lead_count, 0)  * 20
+        + COALESCE(al.downloads, 0)   * 10
+        AS INT64
+      ),
+      CAST(ROUND(COALESCE(ba.max_topic_score, 0) * 0.5) AS INT64)
+    )                                                                   AS IntentScore,
+    GREATEST(
+      COALESCE(al.last_lead_date,    DATE '1970-01-01'),
+      COALESCE(sd.last_signal_date,  DATE '1970-01-01'),
+      COALESCE(ee.last_email_date,   DATE '1970-01-01'),
+      COALESCE(ba.last_bombora_date, DATE '1970-01-01')
+    )                                                                   AS LastActivityDate
+  FROM all_domains ad
+  LEFT JOIN firm_by_domain     firm ON firm.email_domain = ad.email_domain
+  LEFT JOIN signals_by_domain  sd   ON sd.email_domain   = ad.email_domain
+  LEFT JOIN account_leads      al   ON al.email_domain   = ad.email_domain
+  LEFT JOIN email_engagements  ee   ON ee.email_domain   = ad.email_domain
+  LEFT JOIN bombora_accounts   ba   ON ba.email_domain   = ad.email_domain
 ),
 main_rows AS (
   SELECT
-    a.District, a.Domain, a.State, a.Campaign, a.Intel,
+    District,
+    Domain,
+    State,
+    Campaign,
+    Intel,
     IF(
-      EXISTS (SELECT 1 FROM signals_orgs o WHERE o.org_up = ${normalizeExpr("a.District")})
-      OR (a.Domain != '' AND LOWER(TRIM(a.Domain)) IN (SELECT dom FROM signals_domains)),
+      EXISTS (SELECT 1 FROM signals_orgs o WHERE o.org_up = ${normalizeExpr("District")})
+      OR (Domain != '' AND LOWER(TRIM(Domain)) IN (SELECT dom FROM signals_domains)),
       'Y', 'N'
     ) AS AccountIntel,
-    IF(
-      EXISTS (SELECT 1 FROM topic_cohorts t
-              WHERE t.district = a.District
-                AND t.dom = IFNULL(LOWER(TRIM(a.Domain)), '')),
-      'Y', 'N'
-    ) AS TopicInsights,
-    a.Engagements, a.EngagedUsers, a.Leads, a.IntentScore, a.Trend, a.LastActivity
-  FROM agg a
+    TopicInsights,
+    Engagements,
+    EngagedUsers,
+    Leads,
+    IntentScore,
+    0 AS Trend,
+    IF(LastActivityDate > DATE '1970-01-01',
+       FORMAT_DATE('%Y-%m-%d', LastActivityDate),
+       '') AS LastActivity
+  FROM raw_rows
 ),
--- Districts that exist ONLY in the AI signals sheet (no scored engagements
--- in the scoring table). Surface them as zero-metric rows so Account
--- Intelligence coverage isn't silently hidden.
-agg_district_norms AS (
+
+-- ─── Signals-only rows (orgs in the sheet that have no ECDI footprint) ─
+main_norms AS (
   SELECT DISTINCT ${normalizeExpr("District")} AS norm FROM main_rows
 ),
-agg_domains_all AS (
+main_domains AS (
   SELECT DISTINCT Domain AS dom FROM main_rows WHERE Domain != ''
 ),
 signal_only AS (
   SELECT
     ANY_VALUE(organization) AS District,
     IFNULL(LOWER(TRIM(ANY_VALUE(domain))), '') AS Domain,
-    ANY_VALUE(state) AS State,
-    UPPER(TRIM(campaign)) AS Campaign,
+    ANY_VALUE(state)        AS State,
+    UPPER(TRIM(campaign))   AS Campaign,
     'N' AS Intel,
     'Y' AS AccountIntel,
     'N' AS TopicInsights,
-    CAST(0 AS FLOAT64) AS Engagements,
-    0 AS EngagedUsers,
-    0 AS Leads,
-    CAST(0 AS FLOAT64) AS IntentScore,
-    CAST(0 AS FLOAT64) AS Trend,
+    0   AS Engagements,
+    0   AS EngagedUsers,
+    0   AS Leads,
+    0   AS IntentScore,
+    0   AS Trend,
     FORMAT_DATE('%Y-%m-%d', MAX(SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(CAST(date AS STRING), 1, 10)))) AS LastActivity
-  FROM ${SIGNALS_TABLE}
+  FROM ${SIGNALS_SHEET_TABLE}
   ${signalOnlyWhere}
   ${signalOnlyWhere ? "AND" : "WHERE"} organization IS NOT NULL AND organization != ''
-    AND ${normalizeExpr("organization")} NOT IN (SELECT norm FROM agg_district_norms)
+    AND ${normalizeExpr("organization")} NOT IN (SELECT norm FROM main_norms)
     AND (domain IS NULL OR domain = ''
-         OR LOWER(TRIM(domain)) NOT IN (SELECT dom FROM agg_domains_all))
+         OR LOWER(TRIM(domain)) NOT IN (SELECT dom FROM main_domains))
   GROUP BY ${normalizeExpr("organization")}, UPPER(TRIM(campaign))
 )
 SELECT * FROM main_rows
+${stateFilter}
 UNION ALL
 SELECT * FROM signal_only
 ORDER BY IntentScore DESC`;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 55000);
-
   let res: Response;
   try {
     res = await fetch(`${METABASE_URL}/api/dataset`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
       body: JSON.stringify({
-        database: DB_ID,
-        type: "native",
-        native: { query: sql },
+        database: DB_ID, type: "native", native: { query: sql },
         middleware: { "js-int-to-string?": true },
       }),
-      cache: "no-store",
-      signal: controller.signal,
+      cache: "no-store", signal: controller.signal,
     });
   } finally {
     clearTimeout(timeout);

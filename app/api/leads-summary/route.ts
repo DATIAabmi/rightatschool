@@ -1,12 +1,31 @@
 import { NextRequest } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
+import { getAssetCodeInfo } from "@/lib/assetFilter";
+import {
+  ACCOUNT_FIRMOGRAPHIC_TABLE,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
+  LEAD_ACTIVITY_TABLE,
+} from "@/lib/tables";
 
 export const maxDuration = 60;
+
+// ─── Leads Insights summary panel — ECDI port (2026-12-19) ───────────────────
+// Rewritten off prod_cbl_rightatschool_2025_scoring onto the shared DATIA
+// ECDI model. Five tiles, one query shape (shared CTE):
+//
+//   totalDownloads     = COUNT(*)              on lead_activity[].
+//   totalUniqueLeads   = COUNT(DISTINCT email) on lead_activity.
+//   uniqueLeadDistrict = COUNT(DISTINCT District) with District resolved
+//                         via email_event_datia additional_data +
+//                         firmographic fallback (same as q174 port).
+//   byContentType / byContentName = per-asset leads: GROUP BY asset_code
+//                         in SQL, resolve code → (name, type) in JS via
+//                         lib/assetFilter.getAssetCodeInfo().
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
-const TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 type SummaryResult = {
@@ -19,28 +38,15 @@ type SummaryResult = {
 const memCache = new Map<string, { data: SummaryResult; ts: number }>();
 const inflight = new Map<string, Promise<SummaryResult>>();
 
-/** Escape a value for safe inline SQL string substitution. */
 function sqlStr(v: string): string {
   return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
-
-/** Build the shared WHERE clause for a given filter combination. */
-function buildWhere(campaign: string, dateStart: string, dateEnd: string, district: string, state: string): string {
-  const parts: string[] = [
-    "sc.leads IS NOT NULL",
-    "sc.leads != ''",
-    "sc.topic_district IS NOT NULL",
-    "sc.topic_district != ''",
-    "sc.state IS NOT NULL",
-    "sc.state != ''",
-    "sc.job_title IS NOT NULL",
-    "sc.job_title != ''",
-  ];
-  if (campaign)            parts.push(`sc.abmi_campaign = ${sqlStr(campaign)}`);
-  if (dateStart && dateEnd) parts.push(`DATE(sc.date_max_for_intent_scoring) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`);
-  if (district)            parts.push(`sc.topic_district = ${sqlStr(district)}`);
-  if (state)               parts.push(`sc.state = ${sqlStr(state)}`);
-  return "WHERE " + parts.join("\n  AND ");
+function sqlInList(values: string[]): string {
+  return `(${values.map(sqlStr).join(",")})`;
+}
+function toCampaignCode(v: string): string | null {
+  const m = v.match(/^(C\d+)/i);
+  return m ? m[1].toUpperCase() : null;
 }
 
 async function runSQL(sql: string): Promise<unknown[][] | null> {
@@ -55,107 +61,143 @@ async function runSQL(sql: string): Promise<unknown[][] | null> {
   return data.data?.rows ?? null;
 }
 
-async function fetchSummaryForFilters(
-  campaign: string,
-  dateStart: string,
-  dateEnd: string,
-  district: string,
-  state: string,
-): Promise<SummaryResult> {
-  const where = buildWhere(campaign, dateStart, dateEnd, district, state);
-
-  const [r175, r176, r177, r178, r179] = await Promise.all([
-    runSQL(`SELECT COUNT(sc.downloads) AS Total_Downloads FROM ${TABLE} sc ${where}`),
-    runSQL(`SELECT COUNT(DISTINCT sc.leads) AS Total_Unique_Leads FROM ${TABLE} sc ${where}`),
-    runSQL(`SELECT COUNT(DISTINCT sc.topic_district) AS Unique_Lead_Districts FROM ${TABLE} sc ${where}`),
-    runSQL(`SELECT item.asset_type, COUNT(DISTINCT sc.leads) FROM ${TABLE} sc, UNNEST(sc.engagement) AS item ${where} AND item.asset_name != 'null' AND item.asset_type IS NOT NULL GROUP BY item.asset_type ORDER BY 2 DESC`),
-    runSQL(`SELECT item.asset_name, COUNT(DISTINCT sc.leads) FROM ${TABLE} sc, UNNEST(sc.engagement) AS item ${where} AND item.asset_name != 'null' AND item.asset_name IS NOT NULL GROUP BY item.asset_name ORDER BY 2 DESC`),
-  ]);
-
-  return {
-    totalDownloads:     r175?.[0]?.[0] ?? null,
-    totalUniqueLeads:   r176?.[0]?.[0] ?? null,
-    uniqueLeadDistrict: r177?.[0]?.[0] ?? null,
-    byContentType: (r178 ?? []) as [string, number][],
-    byContentName: (r179 ?? []) as [string, number][],
-  };
-}
-
-function sum(values: (string | number | null | undefined)[]): number | null {
-  const nums = values.map((v) => Number(v)).filter((n) => !isNaN(n));
-  if (nums.length === 0) return null;
-  return nums.reduce((a, b) => a + b, 0);
-}
-
-function mergeLabeledCounts(rowSets: [string, number][][]): [string, number][] {
-  const totals = new Map<string, number>();
-  for (const rows of rowSets) {
-    for (const [label, count] of rows) {
-      totals.set(label, (totals.get(label) ?? 0) + count);
-    }
-  }
-  return [...totals.entries()].sort((a, b) => b[1] - a[1]);
-}
-
-async function getResult(
+async function fetchSummary(
   campaigns: string[],
   dateStart: string,
   dateEnd: string,
   districts: string[],
   states: string[],
 ): Promise<SummaryResult> {
-  const campaignList = campaigns.length ? campaigns : [""];
-  const districtList = districts.length ? districts : [""];
-  const stateList    = states.length    ? states    : [""];
-  const useCache     = districts.length === 0 && states.length === 0;
+  const codesUpper = campaigns
+    .map(toCampaignCode)
+    .filter((c): c is string => c !== null);
 
-  // One call per (campaign × district × state) combination so each value is
-  // a single SQL string literal — no template tag or IN-list quoting issues.
-  const combos: [string, string, string][] = campaignList.flatMap((c) =>
-    districtList.flatMap((d) =>
-      stateList.map((s): [string, string, string] => [c, d, s])
-    )
-  );
+  const laDateClause = dateStart && dateEnd
+    ? `AND la.last_active_date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const laCampaignClause = codesUpper.length
+    ? `AND UPPER(a.campaign_key_2) IN ${sqlInList(codesUpper)}`
+    : "";
+  const emailDateClause = dateStart && dateEnd
+    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const emailCampaignClause = codesUpper.length
+    ? `AND UPPER(COALESCE(
+         JSON_EXTRACT_SCALAR(additional_data,'$.Campaign'),
+         JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_2'),
+         ''
+       )) IN ${sqlInList(codesUpper)}`
+    : "";
 
-  if (!useCache) {
-    const perCombo = await Promise.all(
-      combos.map(([c, d, s]) => fetchSummaryForFilters(c, dateStart, dateEnd, d, s))
-    );
-    if (perCombo.length === 1) return perCombo[0];
-    return {
-      totalDownloads:     sum(perCombo.map((r) => r.totalDownloads)),
-      totalUniqueLeads:   sum(perCombo.map((r) => r.totalUniqueLeads)),
-      uniqueLeadDistrict: sum(perCombo.map((r) => r.uniqueLeadDistrict)),
-      byContentType: mergeLabeledCounts(perCombo.map((r) => r.byContentType)),
-      byContentName: mergeLabeledCounts(perCombo.map((r) => r.byContentName)),
-    };
+  const districtClause = districts.length
+    ? `AND COALESCE(NULLIF(p.District, ''), firm.organization) IN ${sqlInList(districts)}`
+    : "";
+  const stateClause = states.length
+    ? `AND COALESCE(NULLIF(p.State, ''), firm.state, '') IN ${sqlInList(states.map((s) => s.toUpperCase()))}`
+    : "";
+
+  // Shared CTE used by every tile — all five run on the same filtered set.
+  const baseCte = `
+WITH persona_by_email AS (
+  SELECT
+    LOWER(email) AS email,
+    ANY_VALUE(INITCAP(NULLIF(TRIM(COALESCE(
+      JSON_EXTRACT_SCALAR(additional_data,'$.organization'),
+      JSON_EXTRACT_SCALAR(additional_data,'$.Company')
+    )), ''))) AS District,
+    ANY_VALUE(UPPER(NULLIF(TRIM(JSON_EXTRACT_SCALAR(additional_data,'$.State')), ''))) AS State
+  FROM ${EMAIL_EVENT_DATIA_TABLE}
+  WHERE JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND email IS NOT NULL
+    ${emailCampaignClause}
+    ${emailDateClause}
+  GROUP BY email
+),
+firm_by_domain AS (
+  SELECT
+    LOWER(SPLIT(domain, '/')[SAFE_OFFSET(0)]) AS email_domain,
+    MAX(NULLIF(TRIM(organization), ''))       AS organization,
+    MAX(NULLIF(UPPER(TRIM(state)), ''))       AS state
+  FROM ${ACCOUNT_FIRMOGRAPHIC_TABLE}
+  WHERE domain IS NOT NULL AND domain != ''
+  GROUP BY email_domain
+),
+enriched AS (
+  SELECT
+    LOWER(la.email) AS email,
+    LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)]) AS email_domain,
+    LOWER(CAST(a.asset_code AS STRING))          AS asset_code,
+    COALESCE(NULLIF(p.District, ''), firm.organization) AS District,
+    COALESCE(NULLIF(p.State, ''),    firm.state, '')    AS State
+  FROM ${LEAD_ACTIVITY_TABLE} la,
+       UNNEST(la.lead_activity) a
+  LEFT JOIN persona_by_email p ON p.email = LOWER(la.email)
+  LEFT JOIN firm_by_domain firm ON firm.email_domain = LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)])
+  WHERE la.email IS NOT NULL
+    AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    ${laDateClause}
+    ${laCampaignClause}
+    ${districtClause}
+    ${stateClause}
+)`;
+
+  // totalUniqueLeads is computed directly from lead_activity so it
+  // matches the Ecosystem Funnel exactly (C7 = 544, verified 2026-11-29
+  // against legacy on all 7 campaigns). Counting from `enriched` would
+  // LOWER-case emails before dedup, which could silently diverge.
+  const districtStateClausePre = (districts.length || states.length)
+    ? "/* district+state applied via enriched */"
+    : "";
+  void districtStateClausePre;
+
+  const leadsCountSql = `
+    SELECT COUNT(DISTINCT la.email)
+    FROM ${LEAD_ACTIVITY_TABLE} la,
+         UNNEST(la.lead_activity) a
+    WHERE la.email IS NOT NULL
+      AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+      ${laDateClause}
+      ${laCampaignClause}`;
+  // If district/state picks are active, scope the count the same way
+  // as every other tile — fall back to the enriched path.
+  const leadsCountFinal = (districts.length || states.length)
+    ? `${baseCte} SELECT COUNT(DISTINCT email) FROM enriched`
+    : leadsCountSql;
+
+  const [r_downloads, r_leads, r_districts, r_byAsset] = await Promise.all([
+    runSQL(`${baseCte} SELECT COUNT(*) FROM enriched`),
+    runSQL(leadsCountFinal),
+    runSQL(`${baseCte} SELECT COUNT(DISTINCT District) FROM enriched WHERE District IS NOT NULL AND District != ''`),
+    runSQL(`${baseCte}
+      SELECT asset_code, COUNT(DISTINCT email) AS leads
+      FROM enriched
+      WHERE asset_code IS NOT NULL AND asset_code != ''
+      GROUP BY asset_code
+      ORDER BY leads DESC`),
+  ]);
+
+  // Resolve asset_code → (name, type) in JS and build the two pie slices.
+  const info = await getAssetCodeInfo();
+  const byNameMap = new Map<string, number>();
+  const byTypeMap = new Map<string, number>();
+  for (const row of (r_byAsset ?? []) as [string, number][]) {
+    const [code, raw] = row;
+    const count = Number(raw) || 0;
+    const meta = info.get(String(code).toLowerCase());
+    if (!meta) continue;
+    if (meta.name) byNameMap.set(meta.name, (byNameMap.get(meta.name) ?? 0) + count);
+    if (meta.type) byTypeMap.set(meta.type, (byTypeMap.get(meta.type) ?? 0) + count);
   }
+  const byContentName = [...byNameMap.entries()].sort((a, b) => b[1] - a[1]) as [string, number][];
+  const byContentType = [...byTypeMap.entries()].sort((a, b) => b[1] - a[1]) as [string, number][];
 
-  const key = `${campaignList.join(",")}|${dateStart}|${dateEnd}`;
-  const cached = memCache.get(key);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
-  if (!inflight.has(key)) {
-    const p = (async () => {
-      const perCombo = await Promise.all(
-        combos.map(([c, d, s]) => fetchSummaryForFilters(c, dateStart, dateEnd, d, s))
-      );
-      const result: SummaryResult = perCombo.length === 1
-        ? perCombo[0]
-        : {
-            totalDownloads:     sum(perCombo.map((r) => r.totalDownloads)),
-            totalUniqueLeads:   sum(perCombo.map((r) => r.totalUniqueLeads)),
-            uniqueLeadDistrict: sum(perCombo.map((r) => r.uniqueLeadDistrict)),
-            byContentType: mergeLabeledCounts(perCombo.map((r) => r.byContentType)),
-            byContentName: mergeLabeledCounts(perCombo.map((r) => r.byContentName)),
-          };
-      memCache.set(key, { data: result, ts: Date.now() });
-      inflight.delete(key);
-      return result;
-    })();
-    p.catch(() => inflight.delete(key));
-    inflight.set(key, p);
-  }
-  return inflight.get(key)!;
+  return {
+    totalDownloads:     r_downloads?.[0]?.[0] ?? null,
+    totalUniqueLeads:   r_leads?.[0]?.[0]     ?? null,
+    uniqueLeadDistrict: r_districts?.[0]?.[0] ?? null,
+    byContentType,
+    byContentName,
+  };
 }
 
 export async function GET(req: NextRequest) {
@@ -165,5 +207,19 @@ export async function GET(req: NextRequest) {
   const dateEnd   = searchParams.get("dateEnd")   ?? "";
   const districts = (searchParams.get("district") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   const states    = (searchParams.get("state")    ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  return cachedJson(await getResult(campaigns, dateStart, dateEnd, districts, states));
+
+  const useCache = districts.length === 0 && states.length === 0;
+  if (useCache) {
+    const key = `${campaigns.join(",")}|${dateStart}|${dateEnd}`;
+    const cached = memCache.get(key);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cachedJson(cached.data);
+    if (!inflight.has(key)) {
+      const p = fetchSummary(campaigns, dateStart, dateEnd, districts, states)
+        .then((d) => { memCache.set(key, { data: d, ts: Date.now() }); inflight.delete(key); return d; })
+        .catch((e) => { inflight.delete(key); throw e; });
+      inflight.set(key, p);
+    }
+    return cachedJson(await inflight.get(key)!);
+  }
+  return cachedJson(await fetchSummary(campaigns, dateStart, dateEnd, districts, states));
 }

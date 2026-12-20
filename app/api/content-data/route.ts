@@ -1,118 +1,159 @@
 import { NextRequest } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import { CAMPAIGNS } from "@/lib/campaigns";
+import {
+  DASHBOARD_CAMPAIGN_FACT,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
+  advertiserScope,
+  campaignPhase,
+  campaignShortCodeLower,
+  rasAdSetScope,
+} from "@/lib/tables";
 
 export const maxDuration = 60;
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
+const DB_ID = 34;
 
-async function fetchCard(cardId: number, params: object[]) {
-  try {
-    const res = await fetch(`${METABASE_URL}/api/card/${cardId}/query`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
-      body: JSON.stringify({ parameters: params }),
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.data?.rows ?? [];
-  } catch {
-    return null;
+// ─── Content Insights data sources — all on ECDI ─────────────────────────────
+//
+// Ported 2026-12-19 off the legacy prod_cbl_rightatschool_2025_ad_performance
+// Metabase cards (200–204) onto the same ECDI tables Ecosystem Insights uses,
+// so the two dashboards report identical Impressions / Clicks / CTR.
+//
+// Impressions / Clicks per channel → stg_ecdi_dashboard.ecdi_dashboard_campaign
+//   scoped by advertiser='RIGHT AT SCHOOL' + campaign_name LIKE %rightatschool2025%
+//   (+ per-C# date-range narrowing via CAMPAIGN_NAME_FILTERS in lib/tables.ts).
+//
+// Email channel clicks → stg_ecdi_email.email_event_datia
+//   COUNT(*) scoped by campaign_key_1 LIKE '%11564.K12.GEN%' +
+//   LOWER(additional_data.$.Campaign) = <c#>. Email has no impressions column
+//   on ECDI, so Email rows surface with impressions=null (matches the old
+//   legacy card shape where email channels had NULL impressions).
+//
+// Channel labels bucket the raw ECDI channel into the four pie slices the UI
+// draws: Email / Facebook / LinkedIn / Offsite. Verified 2026-11-29 on C7:
+//   LinkedIn 2,406 • Facebook 1,061 • Offsite 3,331 • Email 3,416.
+
+type ChannelRow = { channel: string; impressions: number | null; clicks: number };
+
+function sqlStr(v: string): string {
+  return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+
+async function runSQL(sql: string): Promise<unknown[][]> {
+  const res = await fetch(`${METABASE_URL}/api/dataset`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
+    body: JSON.stringify({ database: DB_ID, type: "native", native: { query: sql }, middleware: { "js-int-to-string?": true } }),
+    cache: "no-store",
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data.data?.rows ?? []) as unknown[][];
+}
+
+async function fetchContentForCampaign(campaign: string, dateStart: string, dateEnd: string): Promise<ChannelRow[]> {
+  // Per-phase ad_set_id scope (Terry 2026-12-20); falls back to the broad
+  // K12.GEN scope when no phase is picked.
+  const phase = campaignPhase(campaign);
+  const scope = rasAdSetScope(phase, "c");
+  const dcScope = scope.where || advertiserScope().replace(/\badvertiser\b/, "c.advertiser").replace(/\bcampaign_name\b/, "c.campaign_name");
+  const dcDate  = dateStart && dateEnd ? ` AND c.date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}` : "";
+  const dcWhere = `WHERE 1=1${dcScope}${dcDate}`;
+  const dcPreamble = scope.ctes;
+
+  // Ad channels from ecdi_dashboard_campaign. Same bucketing as q363-data
+  // (Engagements by Channel) — Social splits via campaign_source so the
+  // pie slice totals line up across the two dashboards.
+  const adSql = `${dcPreamble}
+    SELECT
+      CASE
+        WHEN LOWER(COALESCE(c.channel, '')) = 'social'
+             AND LOWER(COALESCE(c.campaign_source, '')) = 'linkedin'  THEN 'LinkedIn'
+        WHEN LOWER(COALESCE(c.channel, '')) = 'social'
+             AND LOWER(COALESCE(c.campaign_source, '')) = 'facebook'  THEN 'Facebook'
+        WHEN LOWER(COALESCE(c.channel, '')) = 'digital display'       THEN 'Offsite'
+        ELSE 'Other'
+      END AS channel_label,
+      SUM(COALESCE(c.impressions, 0)) AS impressions,
+      SUM(COALESCE(c.clicks, 0))      AS clicks
+    FROM ${DASHBOARD_CAMPAIGN_FACT} c
+    ${dcWhere}
+    GROUP BY channel_label
+    HAVING SUM(COALESCE(c.impressions, 0)) > 0 OR SUM(COALESCE(c.clicks, 0)) > 0
+  `;
+
+  // Email opens from email_event_datia, scoped the same way funnel-data and
+  // q363-data scope it: campaign_key_1 LIKE '%11564.K12.GEN%' plus the
+  // lowercase C# code on additional_data.$.Campaign.
+  const shortCode = campaignShortCodeLower(campaign);
+  const emailCampaignClause = shortCode
+    ? `AND LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) = ${sqlStr(shortCode)}`
+    : "";
+  const emailDateClause = dateStart && dateEnd
+    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const emailSql = `
+    SELECT COUNT(*) AS clicks
+    FROM ${EMAIL_EVENT_DATIA_TABLE}
+    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+      ${emailCampaignClause}
+      ${emailDateClause}
+  `;
+
+  const [adRows, emailRows] = await Promise.all([runSQL(adSql), runSQL(emailSql)]);
+
+  const rows: ChannelRow[] = adRows.map((r) => ({
+    channel:     String(r[0] ?? ""),
+    impressions: Number(r[1] ?? 0),
+    clicks:      Number(r[2] ?? 0),
+  }));
+
+  const emailClicks = Number(emailRows[0]?.[0] ?? 0);
+  if (emailClicks > 0) {
+    // Email has no impressions column on ECDI — keep null so the UI shows
+    // the Email row without an Impressions/CTR value, matching legacy shape.
+    rows.push({ channel: "Email", impressions: null, clicks: emailClicks });
   }
+  return rows;
 }
 
-function sum(values: (string | number | null | undefined)[]): number | null {
-  const nums = values.map((v) => Number(v)).filter((n) => !isNaN(n));
-  if (nums.length === 0) return null;
-  return nums.reduce((a, b) => a + b, 0);
-}
-
-// ctr comes back pre-formatted (e.g. "1.36%"), so strip non-numeric
-// characters before averaging, then re-format to match that same shape.
-function avgPct(values: (string | number | null | undefined)[]): string | null {
-  const nums = values
-    .map((v) => (typeof v === "string" ? parseFloat(v.replace(/[^0-9.-]/g, "")) : Number(v)))
-    .filter((n) => !isNaN(n));
-  if (nums.length === 0) return null;
-  const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-  return `${avg.toFixed(2)}%`;
-}
-
-// Merge Card 203 rows [Channel, Impressions, Clicks, CTR] across campaigns.
-// Sums Impressions and Clicks per channel, recomputes CTR from totals.
-function mergeChannelBreakdown(rowSets: unknown[][][]): unknown[][] {
+function mergeRows(rowSets: ChannelRow[][]): ChannelRow[] {
   const byChannel = new Map<string, { impressions: number; clicks: number; hasImp: boolean }>();
   for (const rows of rowSets) {
-    for (const row of rows) {
-      const channel = String(row[0]);
-      const imp = row[1] != null ? Number(row[1]) : null;
-      const clk = row[2] != null ? Number(row[2]) : 0;
-      if (!byChannel.has(channel)) byChannel.set(channel, { impressions: 0, clicks: 0, hasImp: false });
-      const t = byChannel.get(channel)!;
-      if (imp != null && !isNaN(imp)) { t.impressions += imp; t.hasImp = true; }
-      if (!isNaN(clk as number)) t.clicks += (clk as number);
+    for (const r of rows) {
+      if (!byChannel.has(r.channel)) byChannel.set(r.channel, { impressions: 0, clicks: 0, hasImp: false });
+      const t = byChannel.get(r.channel)!;
+      if (r.impressions != null) { t.impressions += r.impressions; t.hasImp = true; }
+      t.clicks += r.clicks;
     }
   }
-  return [...byChannel.entries()]
-    .map(([ch, { impressions, clicks, hasImp }]) => {
-      const imp = hasImp ? impressions : null;
-      const ctr = hasImp && impressions > 0 ? (clicks / impressions) * 100 : null;
-      return [ch, imp, clicks, ctr];
-    })
-    .sort((a, b) => (Number(b[1]) || 0) - (Number(a[1]) || 0));
+  return [...byChannel.entries()].map(([channel, { impressions, clicks, hasImp }]) => ({
+    channel,
+    impressions: hasImp ? impressions : null,
+    clicks,
+  }));
 }
 
-// Merge Card 204 rows [channel, Clicks, Click_Percentage] across campaigns.
-// Sums clicks per channel, recomputes percentages from the new total.
-function mergeChannelClicks(rowSets: unknown[][][]): unknown[][] {
-  const totals = new Map<string, number>();
-  for (const rows of rowSets) {
-    for (const row of rows) {
-      const channel = String(row[0]);
-      const clicks = Number(row[1]) || 0;
-      totals.set(channel, (totals.get(channel) ?? 0) + clicks);
-    }
-  }
-  const total = [...totals.values()].reduce((a, b) => a + b, 0);
-  return [...totals.entries()]
-    .map(([ch, clicks]) => [ch, clicks, total > 0 ? clicks / total : 0])
-    .sort((a, b) => (b[1] as number) - (a[1] as number));
+function sortByImpressionsThenClicks(rows: ChannelRow[]): ChannelRow[] {
+  return [...rows].sort((a, b) => {
+    const ai = a.impressions ?? 0, bi = b.impressions ?? 0;
+    if (bi !== ai) return bi - ai;
+    return b.clicks - a.clicks;
+  });
 }
 
-// Per-card template tag UUIDs — Metabase matches by id, not by tag name.
-const TAG_IDS = {
-  200: { Abmi_Campaign: "42673811-578c-499b-a7fb-67482c6015bb", Date: "dbe6f1b5-2fb5-475e-b7ed-03877fa37163" },
-  201: { Abmi_Campaign: "af6ff2ef-7c3d-4d58-9367-2d4e0a36c816", Date: "89865cc2-c75d-43ed-9d9b-3a55e264f3bb" },
-  202: { Abmi_Campaign: "0440695a-a7db-4478-ba49-b4b6de7bf3d5", Date: "70cf5f50-a5c2-4405-b3d2-df5b0ce98a7d" },
-  203: { Abmi_Campaign: "845b765b-7f12-4d62-8834-12918445eaa8", Date: "ad1166e3-6a2c-424e-aa1e-3b6445a3349e" },
-  204: { Abmi_Campaign: "aab79af5-1a19-4e31-90d7-ce19a6f8ebb9", Date: "2d93be9f-78e7-498a-8ccf-90e63accec6f" },
-} as const;
-
-function buildParams(cardId: keyof typeof TAG_IDS, campaign: string, dateStart: string, dateEnd: string): object[] {
-  const ids = TAG_IDS[cardId];
-  const params: object[] = [];
-  if (campaign)            params.push({ id: ids.Abmi_Campaign, type: "string/=",  value: campaign,                    target: ["variable",  ["template-tag", "Abmi_Campaign"]] });
-  if (dateStart && dateEnd) params.push({ id: ids.Date,          type: "date/range", value: `${dateStart}~${dateEnd}`, target: ["dimension", ["template-tag", "Date"]] });
-  return params;
-}
-
-async function fetchContentForCampaign(campaign: string, dateStart: string, dateEnd: string) {
-  const [rows200, rows201, rows202, rows203, rows204] = await Promise.all([
-    fetchCard(200, buildParams(200, campaign, dateStart, dateEnd)),
-    fetchCard(201, buildParams(201, campaign, dateStart, dateEnd)),
-    fetchCard(202, buildParams(202, campaign, dateStart, dateEnd)),
-    fetchCard(203, buildParams(203, campaign, dateStart, dateEnd)),
-    fetchCard(204, buildParams(204, campaign, dateStart, dateEnd)),
-  ]);
-
+function totals(rows: ChannelRow[]) {
+  const impressions = rows.reduce((s, r) => s + (r.impressions ?? 0), 0);
+  const clicks      = rows.reduce((s, r) => s + r.clicks, 0);
+  const ctr = impressions > 0 ? `${(clicks / impressions * 100).toFixed(2)}%` : null;
   return {
-    impressions:      rows200?.[0]?.[0] ?? null,
-    clicks:           rows201?.[0]?.[0] ?? null,
-    ctr:              rows202?.[0]?.[0] ?? null,
-    channelBreakdown: (rows203 ?? []) as unknown[][],
-    channelClicks:    (rows204 ?? []) as unknown[][],
+    impressions: impressions > 0 ? impressions : null,
+    clicks:      clicks > 0 ? clicks : null,
+    ctr,
   };
 }
 
@@ -122,22 +163,34 @@ export async function GET(req: NextRequest) {
   const dateStart = searchParams.get("dateStart") ?? "";
   const dateEnd   = searchParams.get("dateEnd")   ?? "";
 
-  // When no campaign is selected, sum all completed campaigns individually.
-  // Querying Metabase cards without a campaign filter does not return all-campaign totals.
-  // CAMPAIGNS is ordered newest→oldest; slice(1) excludes the current in-progress campaign (C7).
+  // When no campaign is picked, sum every completed campaign individually.
+  // Querying ECDI without a campaign_name narrowing would return all RAS data,
+  // but that's the same as summing per-campaign — we keep the per-campaign
+  // path so the shape matches funnel-data and so a dropped campaign (e.g. C1
+  // which has no ECDI rows) doesn't pollute the totals.
+  // CAMPAIGNS is newest→oldest; slice(1) excludes the in-progress C7.
   const effectiveCampaigns = campaigns.length > 0 ? campaigns : [...CAMPAIGNS].slice(1);
 
-  if (effectiveCampaigns.length === 1) {
-    const result = await fetchContentForCampaign(effectiveCampaigns[0], dateStart, dateEnd);
-    return cachedJson(result);
-  }
+  const perCampaign = await Promise.all(
+    effectiveCampaigns.map((c) => fetchContentForCampaign(c, dateStart, dateEnd)),
+  );
+  const merged = sortByImpressionsThenClicks(mergeRows(perCampaign));
 
-  const perCampaign = await Promise.all(effectiveCampaigns.map((c) => fetchContentForCampaign(c, dateStart, dateEnd)));
-  return cachedJson({
-    impressions:      sum(perCampaign.map((r) => r.impressions)),
-    clicks:           sum(perCampaign.map((r) => r.clicks)),
-    ctr:              avgPct(perCampaign.map((r) => r.ctr)),
-    channelBreakdown: mergeChannelBreakdown(perCampaign.map((r) => r.channelBreakdown)),
-    channelClicks:    mergeChannelClicks(perCampaign.map((r) => r.channelClicks)),
-  });
+  // Card 203 shape — [Channel, Impressions, Clicks, CTR]
+  const channelBreakdown: unknown[][] = merged.map((r) => [
+    r.channel,
+    r.impressions,
+    r.clicks,
+    r.impressions != null && r.impressions > 0 ? (r.clicks / r.impressions) * 100 : null,
+  ]);
+
+  // Card 204 shape — [channel, Clicks, Click_Percentage]
+  const clickTotal = merged.reduce((s, r) => s + r.clicks, 0);
+  const channelClicks: unknown[][] = merged
+    .filter((r) => r.clicks > 0)
+    .map((r) => [r.channel, r.clicks, clickTotal > 0 ? r.clicks / clickTotal : 0])
+    .sort((a, b) => (b[1] as number) - (a[1] as number));
+
+  const { impressions, clicks, ctr } = totals(merged);
+  return cachedJson({ impressions, clicks, ctr, channelBreakdown, channelClicks });
 }

@@ -1,29 +1,68 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import { normalizeJobTitle } from "@/lib/jobFunctionCategories";
+import { resolveAssetCodes } from "@/lib/assetFilter";
+import {
+  ACCOUNT_FIRMOGRAPHIC_TABLE,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
+  EXPERIENCE_DETAIL_TABLE,
+  LEAD_ACTIVITY_TABLE,
+  SIGNALS_TITLE_PATTERN,
+} from "@/lib/tables";
 
 export const maxDuration = 60;
+
+// ─── Leads Insights main table — ECDI port (2026-12-19) ──────────────────────
+// Ported off prod_cbl_rightatschool_2025_scoring onto the shared DATIA ECDI
+// model, mirroring the Rethinked + Coursemojo pattern already in prod:
+//
+//   • ecdi_lead_activity              → one row per (lead × activity).
+//                                        la.email = lead, COUNT(*) per lead
+//                                        = Total Downloads.
+//   • ecdi_lead_activity.lead_demog   → raw job_title (key='title')
+//   • email_event_datia               → District/State/Job_Function fallback
+//                                        via additional_data JSON
+//   • ecdi_account_firmographic       → District/State canonical fallback via
+//                                        email_domain
+//   • ecdi_experience_detail          → Intel = Y if the domain has any
+//                                        intent signal for the RAS IO
+//
+// Row shape unchanged so the leads-insights page keeps rendering:
+//   District, Domain, Campaign, State, Job Function, Total Downloads, Intel
+//
+// Grouped per-LEAD (sc.leads legacy) so every lead is its own row.
+// Terry 2026-12-03: "we would like to keep these as individual records".
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
-const TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
 
-// Leads Insights table. Grouped per-LEAD so each individual lead is its own
-// row — previously grouped by (district, domain, state, job_title), which
-// silently merged multiple leads sharing the same role at the same district
-// and caused the table count (426) to disagree with the KPI tile (434).
-// Terry 2026-12-03: "we would like to keep these as individual records".
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
-function sqlStr(v: string): string {
-  return `'${v.replace(/[‘’‛]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
-}
+const COLS = [
+  { display_name: "District",        base_type: "type/Text"    },
+  { display_name: "Domain",          base_type: "type/Text"    },
+  { display_name: "Campaign",        base_type: "type/Text"    },
+  { display_name: "State",           base_type: "type/Text"    },
+  { display_name: "Job Function",    base_type: "type/Text"    },
+  { display_name: "Total Downloads", base_type: "type/Integer" },
+  { display_name: "Intel",           base_type: "type/Text"    },
+];
 
 function parseList(v: string | null): string[] {
   return (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
-
-const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+function sqlStr(v: string): string {
+  return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+}
+function sqlInList(values: string[]): string {
+  return `(${values.map(sqlStr).join(",")})`;
+}
+function toCampaignCode(v: string): string | null {
+  const m = v.match(/^(C\d+)/i);
+  return m ? m[1].toUpperCase() : null;
+}
 
 async function fetchData(
   campaigns: string[],
@@ -33,66 +72,137 @@ async function fetchData(
   dateStart: string,
   dateEnd: string,
 ): Promise<{ cols: { display_name: string; base_type: string }[]; rows: unknown[][] }> {
-  const where: string[] = [
-    "sc.leads IS NOT NULL",
-    "sc.leads != ''",
-    "sc.topic_district IS NOT NULL",
-    "sc.topic_district != ''",
-    "sc.state IS NOT NULL",
-    "sc.state != ''",
-    "sc.job_title IS NOT NULL",
-    "sc.job_title != ''",
-  ];
-  if (campaigns.length) where.push(`sc.Abmi_Campaign IN (${campaigns.map(sqlStr).join(", ")})`);
-  if (districts.length) where.push(`sc.topic_district IN (${districts.map(sqlStr).join(", ")})`);
-  if (states.length)    where.push(`sc.state IN (${states.map(sqlStr).join(", ")})`);
-  if (dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd)) {
-    where.push(`DATE(sc.date_max_for_intent_scoring) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`);
-  }
+  const hasDate = !!(dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd));
 
-  // Content Name filter unnests engagement — only count leads who downloaded
-  // one of the selected assets.
+  // Campaign codes (C1..C9) extracted from the UI dropdown labels.
+  const codesUpper = campaigns
+    .map(toCampaignCode)
+    .filter((c): c is string => c !== null);
+
+  // Resolve Content-Name picks (asset_name strings) → asset_code[] so we
+  // can filter on lead_activity[].asset_code directly.
+  const contentCodes = contentNames.length ? await resolveAssetCodes(contentNames) : [];
   const contentClause = contentNames.length
-    ? `AND EXISTS (
-         SELECT 1 FROM UNNEST(sc.engagement) AS item
-         WHERE item.asset_name IN (${contentNames.map(sqlStr).join(", ")})
-       )`
+    ? (contentCodes.length
+        ? `AND LOWER(CAST(a.asset_code AS STRING)) IN (${contentCodes.map(sqlStr).join(",")})`
+        : "AND 1=0")
     : "";
 
-  // Total Downloads per lead = COUNT of scoring rows (each (lead × asset
-  // download) is one scoring row). For the content-name filter, count only
-  // rows whose engagement array contains at least one of the selected assets
-  // — matches the "leads who downloaded one of these contents" semantic of
-  // the outer EXISTS clause.
-  void contentNames;
+  const laDateClause = hasDate
+    ? `AND la.last_active_date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const laCampaignClause = codesUpper.length
+    ? `AND UPPER(a.campaign_key_2) IN ${sqlInList(codesUpper)}`
+    : "";
+
+  // email_event_datia: $.Campaign is lowercase (c1..c9).
+  const emailCampaignClause = codesUpper.length
+    ? `AND UPPER(COALESCE(
+         JSON_EXTRACT_SCALAR(additional_data,'$.Campaign'),
+         JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_2'),
+         ''
+       )) IN ${sqlInList(codesUpper)}`
+    : "";
+  const emailDateClause = hasDate
+    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+
+  // Post-join District/State filters. Applied once District+State are
+  // resolved via the firmographic + email event fallback, so the UI
+  // dropdown picks hit the final value the row ships with.
+  const postFilter: string[] = [];
+  if (districts.length) postFilter.push(`District IN ${sqlInList(districts)}`);
+  if (states.length)    postFilter.push(`State IN ${sqlInList(states.map((s) => s.toUpperCase()))}`);
+  const postFilterSql = postFilter.length ? `WHERE ${postFilter.join(" AND ")}` : "";
 
   const sql = `
-WITH sbm_by_district AS (
-  SELECT topic_district,
-         IF(MAX(CASE WHEN SBM_Y_N = 'Y' THEN 1 ELSE 0 END) = 1, 'Y', 'N') AS SBM
-  FROM ${TABLE}
-  WHERE topic_district IS NOT NULL AND topic_district != ''
-    ${campaigns.length ? `AND Abmi_Campaign IN (${campaigns.map(sqlStr).join(",")})` : ""}
-  GROUP BY topic_district
+WITH lead_events AS (
+  SELECT
+    LOWER(la.email)                                  AS email,
+    LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)])      AS email_domain,
+    UPPER(a.campaign_key_2)                          AS campaign_code,
+    (SELECT d.value FROM UNNEST(la.lead_demog) d WHERE d.key = 'title' LIMIT 1) AS raw_job_title
+  FROM ${LEAD_ACTIVITY_TABLE} la,
+       UNNEST(la.lead_activity) a
+  WHERE la.email IS NOT NULL
+    AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    ${laDateClause}
+    ${laCampaignClause}
+    ${contentClause}
+),
+persona_by_email AS (
+  -- Each lead email → District / State / Job_Title from the email event
+  -- feed. ANY_VALUE picks a single consistent persona per email. Matches
+  -- the shape the legacy scoring table exposed per-row.
+  SELECT
+    LOWER(email) AS email,
+    ANY_VALUE(INITCAP(NULLIF(TRIM(COALESCE(
+      JSON_EXTRACT_SCALAR(additional_data,'$.organization'),
+      JSON_EXTRACT_SCALAR(additional_data,'$.Company')
+    )), ''))) AS District,
+    ANY_VALUE(UPPER(NULLIF(TRIM(JSON_EXTRACT_SCALAR(additional_data,'$.State')), ''))) AS State,
+    ANY_VALUE(INITCAP(NULLIF(TRIM(JSON_EXTRACT_SCALAR(additional_data,'$.Job_Title')), ''))) AS Job_Function
+  FROM ${EMAIL_EVENT_DATIA_TABLE}
+  WHERE JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND email IS NOT NULL
+    ${emailCampaignClause}
+    ${emailDateClause}
+  GROUP BY email
+),
+firm_by_domain AS (
+  -- Canonical District/State per domain. Used as a fallback when the
+  -- lead has no email event in-window (lead_activity rows can land
+  -- without a matching email row for the same date range).
+  SELECT
+    LOWER(SPLIT(domain, '/')[SAFE_OFFSET(0)]) AS email_domain,
+    MAX(NULLIF(TRIM(organization), ''))       AS organization,
+    MAX(NULLIF(UPPER(TRIM(state)), ''))       AS state
+  FROM ${ACCOUNT_FIRMOGRAPHIC_TABLE}
+  WHERE domain IS NOT NULL AND domain != ''
+  GROUP BY email_domain
+),
+intel_domains AS (
+  SELECT DISTINCT LOWER(SPLIT(custom_Domain, '/')[SAFE_OFFSET(0)]) AS email_domain
+  FROM ${EXPERIENCE_DETAIL_TABLE}
+  WHERE custom_spreadsheet_title LIKE ${sqlStr(SIGNALS_TITLE_PATTERN)}
+    AND custom_Domain IS NOT NULL
+    AND custom_Domain != ''
+),
+enriched AS (
+  -- Every lead_activity row survives (LEFT JOINs + domain fallback for
+  -- District), so the grid record count matches the funnel's lead count
+  -- (C7 = 544). Leads whose persona lookup fails still show up with
+  -- domain as District and empty Job_Function.
+  SELECT
+    COALESCE(NULLIF(p.District, ''), firm.organization, le.email_domain) AS District,
+    le.email_domain                                       AS Domain,
+    le.campaign_code                                      AS Campaign,
+    COALESCE(NULLIF(p.State, ''), firm.state, '')         AS State,
+    COALESCE(INITCAP(NULLIF(TRIM(le.raw_job_title), '')), p.Job_Function, '') AS Job_Function,
+    le.email,
+    IF(id.email_domain IS NOT NULL, 'Y', 'N')             AS Intel
+  FROM lead_events le
+  LEFT JOIN persona_by_email p  ON p.email        = le.email
+  LEFT JOIN firm_by_domain  firm ON firm.email_domain = le.email_domain
+  LEFT JOIN intel_domains   id  ON id.email_domain  = le.email_domain
+),
+grouped AS (
+  SELECT
+    District,
+    Domain,
+    Campaign,
+    State,
+    Job_Function,
+    COUNT(*)      AS Total_Downloads,
+    ANY_VALUE(Intel) AS Intel
+  FROM enriched
+  WHERE Campaign IS NOT NULL
+  GROUP BY District, Domain, Campaign, State, Job_Function, email
 )
-SELECT
-  sc.topic_district                                                     AS District,
-  sc.email_domain                                                       AS Domain,
-  -- Campaign column echoes the short code "C1".."C7" extracted from the
-  -- full "C7: July 2026 - December 2026" label.
-  REGEXP_EXTRACT(sc.Abmi_Campaign, r'^(C\\d+)')                          AS Campaign,
-  sc.state                                                              AS State,
-  sc.job_title                                                          AS Job_Function,
-  -- Each scoring row = one (lead × download event). Count rows per lead.
-  COUNT(sc.downloads)                                                   AS Total_Downloads,
-  COALESCE(sbm.SBM, 'N')                                                AS Intel
-FROM ${TABLE} sc
-LEFT JOIN sbm_by_district sbm ON sbm.topic_district = sc.topic_district
-WHERE ${where.join("\n  AND ")}
-  ${contentClause}
--- GROUP BY sc.leads makes every individual lead its own row (previously
--- grouped by the job title tuple, which merged multi-person roles).
-GROUP BY District, Domain, Campaign, State, Job_Function, sc.leads, Intel`;
+SELECT District, Domain, Campaign, State, Job_Function, Total_Downloads, Intel
+FROM grouped
+${postFilterSql}
+ORDER BY Total_Downloads DESC`;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 55000);
@@ -115,19 +225,8 @@ GROUP BY District, Domain, Campaign, State, Job_Function, sc.leads, Intel`;
   const data = await res.json();
   if (data.error) throw new Error(`Query error: ${data.error}`);
 
-  const DISPLAY_NAMES: Record<string, string> = {
-    Job_Function:    "Job Function",
-    Total_Downloads: "Total Downloads",
-    State:           "State",
-  };
-  const cols = (data.data?.cols ?? []).map(
-    (c: { name: string; display_name: string; base_type: string }) => ({
-      display_name: DISPLAY_NAMES[c.name] ?? c.display_name,
-      base_type: c.base_type,
-    }),
-  );
   const rows: unknown[][] = data.data?.rows ?? [];
-  return { cols, rows };
+  return { cols: COLS, rows };
 }
 
 export async function GET(req: NextRequest) {
@@ -152,6 +251,6 @@ export async function GET(req: NextRequest) {
 
     return cachedJson({ cols, rows });
   } catch {
-    return NextResponse.json({ cols: [], rows: [] });
+    return NextResponse.json({ cols: COLS, rows: [] });
   }
 }

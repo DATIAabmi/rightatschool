@@ -51,14 +51,14 @@ const CREATIVES: Creative[] = [
   { campaign: "C6", assetNum: "05", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C6.Asset1.Social_z2xcqc.png",   alt: "C6 Asset 05 Social" },
 
   // ── C7 · Asset 06 ───────────────────────────────────────────────
-  { campaign: "C7", assetNum: "06", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C7.Asset1.Social_t3mod3.png",   alt: "C7 Asset 06 Social" },
-  { campaign: "C7", assetNum: "06", type: "Display", src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C7.Asset1.Display_a6xco0.png",  alt: "C7 Asset 06 Display" },
-  { campaign: "C7", assetNum: "06", type: "Email",   src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C7.Asset1.Email_kecrld.png",    alt: "C7 Asset 06 Email" },
+  { campaign: "C7", assetNum: "06", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset06.Social_ern9vn.png",   alt: "C7 Asset 06 Social" },
+  { campaign: "C7", assetNum: "06", type: "Display", src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset06.Display_xbrmsp.png",  alt: "C7 Asset 06 Display" },
+  { campaign: "C7", assetNum: "06", type: "Email",   src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636374/RightAtSchool.C7.asset06.Email_ihvmfk.png",    alt: "C7 Asset 06 Email" },
 
   // ── C7 · Asset 07 ───────────────────────────────────────────────
-  { campaign: "C7", assetNum: "07", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C7.Asset2.Social_czki55.png",   alt: "C7 Asset 07 Social" },
-  { campaign: "C7", assetNum: "07", type: "Display", src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C7.Asset2.Display_o3x5qf.png",  alt: "C7 Asset 07 Display" },
-  { campaign: "C7", assetNum: "07", type: "Email",   src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1792278435/RightAtSchool.C7.Asset2.Email_amw8qt.png",    alt: "C7 Asset 07 Email" },
+  { campaign: "C7", assetNum: "07", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset07.Social_qinxwk.png",   alt: "C7 Asset 07 Social" },
+  { campaign: "C7", assetNum: "07", type: "Display", src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset07.Display_kbrgfu.png",  alt: "C7 Asset 07 Display" },
+  { campaign: "C7", assetNum: "07", type: "Email",   src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset07.Email_nqhy6c.png",    alt: "C7 Asset 07 Email" },
 ];
 
 // ── Sub-components ────────────────────────────────────────────────

@@ -5,8 +5,9 @@ import {
   EMAIL_EVENT_DATIA_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
   advertiserScope,
-  campaignNameFilter,
+  campaignPhase,
   campaignShortCodeLower,
+  rasAdSetScope,
 } from "@/lib/tables";
 
 export const maxDuration = 30;
@@ -44,30 +45,33 @@ async function runSQL(sql: string): Promise<unknown[][]> {
 }
 
 async function fetchRowsForCampaign(campaign: string, dateStart: string, dateEnd: string): Promise<Row[]> {
-  const scope = advertiserScope() + campaignNameFilter(campaign);
+  // Per-phase ad_set_id scope (Terry 2026-12-20); fallback to broad
+  // K12.GEN scope when no phase selected.
+  const phase = campaignPhase(campaign);
+  const adScope = rasAdSetScope(phase, "c");
+  const scope = adScope.where || advertiserScope().replace(/\badvertiser\b/, "c.advertiser").replace(/\bcampaign_name\b/, "c.campaign_name");
   const dateClause = dateStart && dateEnd
-    ? ` AND date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    ? ` AND c.date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
     : "";
 
   // Ad channels from ecdi_dashboard_campaign. The `channel` column is a
   // top-level bucket ("Social", "Digital Display"). Social splits into
-  // Facebook / LinkedIn via `campaign_source`. Verified 2026-11-29: C7
-  // LinkedIn = 2,406, Facebook = 1,061, Offsite (Digital Display) = 3,331.
-  const adSql = `
+  // Facebook / LinkedIn via `campaign_source`.
+  const adSql = `${adScope.ctes}
     SELECT
       CASE
-        WHEN LOWER(COALESCE(channel, '')) = 'social'
-             AND LOWER(COALESCE(campaign_source, '')) = 'linkedin'  THEN 'LinkedIn'
-        WHEN LOWER(COALESCE(channel, '')) = 'social'
-             AND LOWER(COALESCE(campaign_source, '')) = 'facebook'  THEN 'Facebook'
-        WHEN LOWER(COALESCE(channel, '')) = 'digital display'       THEN 'Offsite'
+        WHEN LOWER(COALESCE(c.channel, '')) = 'social'
+             AND LOWER(COALESCE(c.campaign_source, '')) = 'linkedin'  THEN 'LinkedIn'
+        WHEN LOWER(COALESCE(c.channel, '')) = 'social'
+             AND LOWER(COALESCE(c.campaign_source, '')) = 'facebook'  THEN 'Facebook'
+        WHEN LOWER(COALESCE(c.channel, '')) = 'digital display'       THEN 'Offsite'
         ELSE 'Other'
       END AS channel_label,
-      SUM(COALESCE(clicks, 0)) AS engagements
-    FROM ${DASHBOARD_CAMPAIGN_FACT}
+      SUM(COALESCE(c.clicks, 0)) AS engagements
+    FROM ${DASHBOARD_CAMPAIGN_FACT} c
     WHERE 1=1${scope}${dateClause}
     GROUP BY channel_label
-    HAVING SUM(COALESCE(clicks, 0)) > 0
+    HAVING SUM(COALESCE(c.clicks, 0)) > 0
   `;
 
   // Email opens from email_event_datia scoped by RAS campaign_key_1 and

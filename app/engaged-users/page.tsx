@@ -329,7 +329,7 @@ function EngagedUsersContent() {
     // heuristic vs SUM(cumulative_score)) and produced divergent numbers
     // for the same district — e.g. Pinellas showed 11/111 on ECDI vs 14/118
     // on the legacy source the Intent Report still reads.
-    params.set("v", "legacy-align-intent-report");
+    params.set("v", "ecdi-all-domains-2026-12-19");
 
     fetch(`/api/q405-data?${params.toString()}`)
       .then((r) => r.json())

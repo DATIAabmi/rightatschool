@@ -4,7 +4,7 @@ import Image from "next/image";
 import { CalendarSearch, X, RotateCcw, LogOut, FileSpreadsheet, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useFilter } from "@/components/FilterContext";
-import { CAMPAIGNS, campaignDateRange } from "@/lib/campaigns";
+import { campaignDateRange } from "@/lib/campaigns";
 import MultiSelectDropdown from "@/components/MultiSelectDropdown";
 
 // Async source for the Segment dropdown. Lists the canonical RAS
@@ -39,7 +39,7 @@ async function searchAssets(query: string): Promise<string[]> {
 }
 
 export default function DashboardHeader({ legend, onExport, exportLabel, hideDateRange, hideAsset }: { legend?: string; onExport?: () => Promise<void>; exportLabel?: string; hideDateRange?: boolean; hideAsset?: boolean }) {
-  const { campaign, setCampaign, identifier, setIdentifier, dateStart, dateEnd, setDateStart, setDateEnd, asset, setAsset, resetAll } = useFilter();
+  const { campaign, setCampaign, campaigns, identifier, setIdentifier, dateStart, dateEnd, setDateStart, setDateEnd, asset, setAsset, resetAll } = useFilter();
   const [exporting, setExporting] = useState(false);
 
   function handleSignOut() {
@@ -117,7 +117,7 @@ export default function DashboardHeader({ legend, onExport, exportLabel, hideDat
           label="Campaign"
           value={campaign}
           onChange={setCampaign}
-          options={[...CAMPAIGNS]}
+          options={campaigns.map((c) => c.label)}
           minWidth={220}
         />
         <MultiSelectDropdown

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { CalendarSearch, Loader2, X } from "lucide-react";
 import { useFilter } from "./FilterContext";
-import { CAMPAIGNS, campaignGoals } from "@/lib/campaigns";
+import { campaignGoals } from "@/lib/campaigns";
 import MultiSelectDropdown from "./MultiSelectDropdown";
 
 const STEP = 26;
@@ -42,7 +42,7 @@ interface Stage {
 }
 
 export function EcosystemFilterBar() {
-  const { campaign, setCampaign, dateStart, dateEnd, setDateStart, setDateEnd } = useFilter();
+  const { campaign, setCampaign, campaigns, dateStart, dateEnd, setDateStart, setDateEnd } = useFilter();
 
   return (
     <div className="flex items-center gap-2 mb-2">
@@ -51,7 +51,7 @@ export function EcosystemFilterBar() {
         label="Campaign"
         value={campaign}
         onChange={setCampaign}
-        options={[...CAMPAIGNS]}
+        options={campaigns.map((c) => c.label)}
         minWidth={220}
       />
 
@@ -75,7 +75,7 @@ export function EcosystemFilterBar() {
 }
 
 export default function EcosystemFunnel() {
-  const { campaign, dateStart, dateEnd, asset } = useFilter();
+  const { campaign, campaigns, dateStart, dateEnd, asset } = useFilter();
   const [data, setData] = useState<FunnelData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -107,7 +107,7 @@ export default function EcosystemFunnel() {
     return <div className="flex items-center justify-center h-64 text-red-500 text-sm">{error || "Failed to load"}</div>;
   }
 
-  const goals = campaignGoals(campaign);
+  const goals = campaignGoals(campaign, campaigns);
 
   const stages: Stage[] = [
     {

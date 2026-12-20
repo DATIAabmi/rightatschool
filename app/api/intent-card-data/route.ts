@@ -1,20 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  ACCOUNT_FIRMOGRAPHIC_TABLE,
+  BOMBORA_CAMPAIGN_IO,
+  BOMBORA_TOPICS_TABLE,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
+  LEAD_ACTIVITY_TABLE,
+  SIGNALS_SHEET_TABLE,
+} from "@/lib/tables";
 
 export const maxDuration = 60;
 
+// ─── Intent Report drill-down card — ECDI port (2026-12-19) ──────────────────
+// Three sources, each scoped to RAS (11564.K12.GEN):
+//
+//   persona  = COUNT(*) + COUNT DISTINCT email on email_event_datia,
+//              grouped by $.Job_Title. District membership resolved via
+//              firmographic (domain → organization) + email_event_datia
+//              ($.organization|Company) + Bombora (Company_Name), union'd
+//              into a domain set for the picked district. Leads counted
+//              per job title via lead_demog.title on lead_activity.
+//   topics   = per-district top 15 topics from stg_bombora_topics_gcs
+//              (bulk dump) joined to the same domain set.
+//   signals  = raw AI signals Google Sheet (unchanged — not ECDI).
+//
+// Row shape unchanged so app/intent-report/*/card UI keeps working:
+//   persona[]: { JobFunction, Users, Engagements, Leads }
+//   topics[]:  { Topic, Score, Date }
+//   signals[]: { Date, Category, Keywords, Source, Link, Analysis, SourceText, Strength }
+
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
-
-// Scoring/engagement table (BigQuery via Metabase native driver, DB 34).
 const DB_ID = 34;
-const SCORING_TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
-
-// Signals sheet (raw Google sheet synced into BigQuery). This is the ONE source
-// of truth for Account Intelligence: articles, bids/RFPs, AND school board
-// minutes (source = 'Minutes'). An earlier version pulled signals from the
-// ai_signals Metabase table filtered by Client ID 11564; that table doesn't
-// carry the Minutes-tagged rows, which is why Greenfield's SBMs were missing.
-const SIGNALS_TABLE = "`prj-datia-prod-e530.raw_google_sheet.raw_ebcg_right_at_schools_2025`";
 
 interface PersonaRow {
   JobFunction: string;
@@ -22,7 +39,6 @@ interface PersonaRow {
   Engagements: number;
   Leads: number;
 }
-
 interface SignalRow {
   Date: string;
   Category: string;
@@ -33,7 +49,6 @@ interface SignalRow {
   SourceText: string;
   Strength: number;
 }
-
 interface TopicRow {
   Topic: string;
   Score: number;
@@ -43,37 +58,34 @@ interface TopicRow {
 function sqlStr(v: string): string {
   return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 }
+function toCampaignCode(v: string): string | null {
+  const m = v.match(/^(C\d+)/i);
+  return m ? m[1].toUpperCase() : null;
+}
 
 async function runQuery(sql: string): Promise<{ cols: string[]; rows: unknown[][] }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 55000);
-
   let res: Response;
   try {
     res = await fetch(`${METABASE_URL}/api/dataset`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
       body: JSON.stringify({
-        database: DB_ID,
-        type: "native",
-        native: { query: sql },
+        database: DB_ID, type: "native", native: { query: sql },
         middleware: { "js-int-to-string?": true },
       }),
-      cache: "no-store",
-      signal: controller.signal,
+      cache: "no-store", signal: controller.signal,
     });
   } finally {
     clearTimeout(timeout);
   }
-
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`Metabase ${res.status}: ${body.slice(0, 300)}`);
   }
-
   const data = await res.json();
   if (data.error) throw new Error(`Query error: ${data.error}`);
-
   const cols: string[] = (data.data?.cols ?? []).map(
     (c: { display_name: string }) => c.display_name,
   );
@@ -94,75 +106,138 @@ export async function GET(req: NextRequest) {
     if (!district) {
       return NextResponse.json({ persona: [], signals: [], topics: [] });
     }
-
     const districtVal = sqlStr(district);
 
-    // Comma-separated campaign short codes like "C1,C7"; empty = no filter.
+    // Campaign scope — passed as "C1,C7" shortcodes.
     const campaignParam = searchParams.get("campaign") ?? "";
     const campaignCodes = campaignParam
       .split(",")
       .map((c) => c.trim())
-      .filter(Boolean);
-    // Signals sheet uses the `campaign` column.
+      .filter(Boolean)
+      .map(toCampaignCode)
+      .filter((c): c is string => c !== null);
+
     const signalsCampaignFilter = campaignCodes.length > 0
       ? `AND UPPER(TRIM(campaign)) IN (${campaignCodes.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
       : "";
-    // Scoring table uses `abm_campaign`. The parent Intent Report row filters
-    // on this, so without it here persona/topics double-count users who appear
-    // in multiple campaigns (one scoring row per campaign per user).
-    const scoringCampaignFilter = campaignCodes.length > 0
-      ? `AND abm_campaign IN (${campaignCodes.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
+    const emailCampaignFilter = campaignCodes.length > 0
+      ? `AND UPPER(COALESCE(
+           JSON_EXTRACT_SCALAR(additional_data,'$.Campaign'),
+           JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_2'),
+           ''
+         )) IN (${campaignCodes.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
+      : "";
+    const laCampaignFilter = campaignCodes.length > 0
+      ? `AND UPPER(a.campaign_key_2) IN (${campaignCodes.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
+      : "";
+    const bomboraCampaignFilter = campaignCodes.length > 0
+      ? `AND UPPER(campaign_key_2) IN (${campaignCodes.map((c) => sqlStr(c.toUpperCase())).join(", ")})`
       : "";
 
-    // Persona uses the SAME aggregation shape as the parent row (COUNT of
-    // engaged rows and SUM of engagements), so summing the card reconciles
-    // against the KPI strip at the top of the Intent Report. Rows with no
-    // job_title still contribute under the "Unknown" bucket.
-    const sqlPersona = `
+    const normalizeExpr = (col: string) =>
+      `UPPER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(${col}), r",\\s*[A-Z]{2}\\s*$", ""), r"['\u2018\u2019\\x60]", ""))`;
+
+    // Domain universe for the picked district — union of every source
+    // that could tie a domain to this district name:
+    //   • firmographic (organization LIKE picked)
+    //   • email_event_datia ($.organization or $.Company matches picked)
+    //   • Bombora (Company_Name matches picked)
+    // Normalized the same way the report page does so "Alice ISD" matches
+    // "Alice Independent School District" and friends.
+    const districtDomainsCte = `
+WITH district_domains AS (
+  SELECT LOWER(SPLIT(domain, '/')[SAFE_OFFSET(0)]) AS email_domain
+  FROM ${ACCOUNT_FIRMOGRAPHIC_TABLE}
+  WHERE organization IS NOT NULL
+    AND ${normalizeExpr("organization")} = ${normalizeExpr(districtVal)}
+    AND domain IS NOT NULL AND domain != ''
+  UNION DISTINCT
+  SELECT LOWER(JSON_EXTRACT_SCALAR(additional_data,'$.Domain'))
+  FROM ${EMAIL_EVENT_DATIA_TABLE}
+  WHERE JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND JSON_EXTRACT_SCALAR(additional_data,'$.Domain') IS NOT NULL
+    AND (
+      ${normalizeExpr("JSON_EXTRACT_SCALAR(additional_data,'$.organization')")} = ${normalizeExpr(districtVal)}
+      OR ${normalizeExpr("JSON_EXTRACT_SCALAR(additional_data,'$.Company')")}      = ${normalizeExpr(districtVal)}
+    )
+  UNION DISTINCT
+  SELECT LOWER(TRIM(Domain))
+  FROM ${BOMBORA_TOPICS_TABLE}
+  WHERE campaign_io = ${sqlStr(BOMBORA_CAMPAIGN_IO)}
+    AND Domain IS NOT NULL AND TRIM(Domain) != ''
+    AND ${normalizeExpr("Company_Name")} = ${normalizeExpr(districtVal)}
+)`;
+
+    // Persona — Users/Engagements from email_event_datia, Leads from
+    // lead_activity (by domain → persona join via lead_demog.title).
+    const sqlPersona = `${districtDomainsCte},
+events AS (
+  SELECT
+    COALESCE(INITCAP(NULLIF(TRIM(JSON_EXTRACT_SCALAR(additional_data,'$.Job_Title')), '')), 'Unknown') AS JobFunction,
+    LOWER(email) AS email
+  FROM ${EMAIL_EVENT_DATIA_TABLE}
+  WHERE JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND email IS NOT NULL
+    AND LOWER(JSON_EXTRACT_SCALAR(additional_data,'$.Domain')) IN (SELECT email_domain FROM district_domains)
+    ${emailCampaignFilter}
+),
+event_agg AS (
+  SELECT
+    JobFunction,
+    COUNT(DISTINCT email) AS Users,
+    COUNT(*)              AS Engagements
+  FROM events
+  GROUP BY JobFunction
+),
+leads AS (
+  SELECT
+    COALESCE(INITCAP(NULLIF(TRIM(
+      (SELECT d.value FROM UNNEST(la.lead_demog) d WHERE d.key = 'title' LIMIT 1)
+    ), '')), 'Unknown') AS JobFunction,
+    la.email
+  FROM ${LEAD_ACTIVITY_TABLE} la,
+       UNNEST(la.lead_activity) a
+  WHERE la.email IS NOT NULL
+    AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)]) IN (SELECT email_domain FROM district_domains)
+    ${laCampaignFilter}
+),
+lead_agg AS (
+  SELECT JobFunction, COUNT(DISTINCT email) AS Leads
+  FROM leads
+  GROUP BY JobFunction
+)
 SELECT
-  COALESCE(NULLIF(job_title, ''), 'Unknown') AS JobFunction,
-  COUNT(CASE WHEN SAFE_CAST(engagements AS FLOAT64) > 0 THEN 1 END) AS Users,
-  SUM(IFNULL(SAFE_CAST(engagements AS FLOAT64), 0)) AS Engagements,
-  COUNT(NULLIF(CAST(leads AS STRING), '')) AS Leads
-FROM ${SCORING_TABLE}
-WHERE topic_district = ${districtVal}
-  ${scoringCampaignFilter}
-GROUP BY JobFunction
-HAVING Users > 0 OR Engagements > 0 OR Leads > 0
+  COALESCE(e.JobFunction, l.JobFunction) AS JobFunction,
+  COALESCE(e.Users, 0)                   AS Users,
+  COALESCE(e.Engagements, 0)             AS Engagements,
+  COALESCE(l.Leads, 0)                   AS Leads
+FROM event_agg e
+FULL OUTER JOIN lead_agg l USING (JobFunction)
+WHERE COALESCE(e.Users, 0) > 0
+   OR COALESCE(e.Engagements, 0) > 0
+   OR COALESCE(l.Leads, 0) > 0
 ORDER BY Engagements DESC, Leads DESC`;
 
-    // Bombora topics live inside UNNEST(engagement). Composite score is 0–100.
-    const sqlTopics = `
+    // Topics — top 15 for this district, grouped by (topic) across every
+    // domain that belongs to the district.
+    const sqlTopics = `${districtDomainsCte}
 SELECT
-  item.topics AS Topic,
-  MAX(SAFE_CAST(item.bombora_score AS INT64)) AS Score,
-  FORMAT_DATE('%Y-%m-%d', MAX(DATE(sc.date_max_for_intent_scoring))) AS Date
-FROM ${SCORING_TABLE} AS sc, UNNEST(sc.engagement) AS item
-WHERE sc.topic_district = ${districtVal}
-  ${scoringCampaignFilter.replace(/abm_campaign/g, "sc.abm_campaign")}
-  AND item.bombora_score IS NOT NULL
-  AND item.topics IS NOT NULL
-  AND LOWER(TRIM(item.topics)) != 'null'
-  AND TRIM(item.topics) != ''
-GROUP BY item.topics
+  Topic_Name                                       AS Topic,
+  MAX(SAFE_CAST(Composite_Score AS INT64))         AS Score,
+  FORMAT_DATE('%Y-%m-%d', MAX(DATE(file_date)))    AS Date
+FROM ${BOMBORA_TOPICS_TABLE}
+WHERE campaign_io = ${sqlStr(BOMBORA_CAMPAIGN_IO)}
+  AND Topic_Name IS NOT NULL AND TRIM(Topic_Name) != ''
+  AND LOWER(TRIM(Domain)) IN (SELECT email_domain FROM district_domains)
+  ${bomboraCampaignFilter}
+GROUP BY Topic_Name
 ORDER BY Score DESC
 LIMIT 15`;
 
-    // Account intel from the Right At School signals sheet. Mirrors the Extron
-    // pattern: normalize both sides (strip trailing state suffix + apostrophe
-    // variants), and ALSO match on ANY distinct email_domain the scoring table
-    // has for this district — so "Greenfield Union School District" (scoring)
-    // matches sheet rows whose organization is "Greenfield Union Elementary
-    // School District" or "Greenfield Union" when they share gfusd.net.
-    const normalizeExpr = (col: string) =>
-      `UPPER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(${col}), r",\\s*[A-Z]{2}\\s*$", ""), r"['‘’\\x60]", ""))`;
-
-    const sqlSignals = `
-WITH doms AS (
-  SELECT DISTINCT email_domain AS d FROM ${SCORING_TABLE}
-  WHERE topic_district = ${districtVal}
-    AND email_domain IS NOT NULL AND email_domain != ''
-)
+    // Signals sheet — unchanged logic (normalize org, match on org or any
+    // domain known to the picked district).
+    const sqlSignals = `${districtDomainsCte}
 SELECT
   date           AS Date,
   category       AS Category,
@@ -172,20 +247,19 @@ SELECT
   signal_analysis AS Analysis,
   source_text    AS SourceText,
   SAFE_CAST(strength AS INT64) AS Strength
-FROM ${SIGNALS_TABLE}
+FROM ${SIGNALS_SHEET_TABLE}
 WHERE (${normalizeExpr("organization")} = ${normalizeExpr(districtVal)}
-       OR LOWER(TRIM(domain)) IN (SELECT LOWER(TRIM(d)) FROM doms))
+       OR LOWER(TRIM(domain)) IN (SELECT email_domain FROM district_domains))
   ${signalsCampaignFilter}
 ORDER BY date DESC NULLS LAST, SAFE_CAST(strength AS INT64) DESC
 LIMIT 25`;
 
-    // If the sheet is missing `source_text` (newer column than some older
-    // RAS sheet versions), retry the query without it so the rest of the
-    // Account Intelligence card still populates — just with no Source Text.
+    // Older sheet versions may be missing `source_text` — retry without
+    // that column so the rest of the card still populates.
     const sqlSignalsFallback = sqlSignals.replace(/\s*source_text\s+AS\s+SourceText,\n/, "");
 
     const [personaResult, topicsResult, signalsResult] = await Promise.all([
-      runQuery(sqlPersona),
+      runQuery(sqlPersona).catch(() => ({ cols: [], rows: [] })),
       runQuery(sqlTopics).catch(() => ({ cols: [], rows: [] })),
       runQuery(sqlSignals).catch(() =>
         runQuery(sqlSignalsFallback).catch(() => ({ cols: [], rows: [] })),

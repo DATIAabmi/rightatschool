@@ -28,7 +28,7 @@ function downloadCsv(filename: string, rows: (string | number | null)[][]) {
 export default function Home() {
   const [filterChannel, setFilterChannel] = useState<string[]>([]);
   const [channelOptions, setChannelOptions] = useState<string[]>([]);
-  const { campaign, dateStart, dateEnd, asset } = useFilter();
+  const { campaign, campaigns, dateStart, dateEnd, asset } = useFilter();
 
   async function handleEcosystemExport() {
     const params = new URLSearchParams();
@@ -44,7 +44,7 @@ export default function Home() {
       fetch(`/api/q363-data${qs ? `?${qs}` : ""}`).then((r) => r.json()),
     ]);
 
-    const goals = campaignGoals(campaign);
+    const goals = campaignGoals(campaign, campaigns);
     const stages = [
       { label: "Impressions",         value: funnelRes.impressions,  goal: goals.impressions, hasGoal: true  },
       { label: "Engagements",         value: funnelRes.engagements,  goal: null,              hasGoal: false },

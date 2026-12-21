@@ -43,7 +43,7 @@ const DB_ID        = 34;
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const CACHE_VERSION = "ri-ecdi-v2-2026-12-20";
+const CACHE_VERSION = "ri-ecdi-v3-2026-12-21";
 
 interface DistrictRow {
   District: string;
@@ -167,13 +167,16 @@ signals_by_account AS (
     custom_account_id AS account_id,
     LOWER(SPLIT(APPROX_TOP_COUNT(custom_Domain, 1)[OFFSET(0)].value, '/')[SAFE_OFFSET(0)]) AS signal_domain,
     COUNT(*)                                                        AS signal_count,
-    -- custom_date is NULL on ~40% of RAS signal rows, so fall back
-    -- to last_modified_date when the signal has no explicit date —
-    -- a signal without a date still counts as activity (confirmed
-    -- 2026-12-20: Two Rock Union, Omaha Public showed Latest
-    -- Activity blank because every row for their domain had
-    -- custom_date NULL).
-    MAX(DATE(COALESCE(custom_date, last_modified_date)))            AS last_signal_date,
+    -- custom_date is NULL on ~40% of RAS signal rows and typed STRING
+    -- while last_modified_date is TIMESTAMP, so parse custom_date to
+    -- DATE first and fall back to DATE(last_modified_date) when the
+    -- signal has no explicit date (confirmed 2026-12-20: Two Rock
+    -- Union, Omaha Public showed Latest Activity blank because every
+    -- row for their domain had custom_date NULL).
+    MAX(COALESCE(
+      SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(CAST(custom_date AS STRING), 1, 10)),
+      DATE(last_modified_date)
+    ))                                                              AS last_signal_date,
     STRING_AGG(DISTINCT UPPER(custom_Campaign), ', ')               AS signal_campaigns
   FROM ${EXPERIENCE_DETAIL_TABLE}
   WHERE custom_account_id IS NOT NULL AND custom_account_id != ''

@@ -50,10 +50,24 @@ interface TopicRow {
   Date: string;
 }
 
+interface LeadRow {
+  Date: string;
+  First: string;
+  Last: string;
+  Title: string;
+  Email: string;
+  State: string;
+  Phone: string;
+  Campaign: string;
+  Segment: string;
+  Asset: string;
+}
+
 interface CardData {
   persona: PersonaRow[];
   signals: SignalRow[];
   topics: TopicRow[];
+  leads: LeadRow[];
 }
 
 type SortKey = keyof DistrictRow;
@@ -355,12 +369,13 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
   useEffect(() => {
     setLoading(true);
     const params = new URLSearchParams({ district });
+    if (row.Domain)       params.set("domain",   row.Domain);
     if (campaigns.length) params.set("campaign", campaigns.join(","));
     fetch(`/api/intent-card-data?${params}`)
       .then((r) => r.json())
       .then((d) => { setData(d); setLoading(false); })
       .catch((e) => { setError(String(e)); setLoading(false); });
-  }, [district, campaigns]);
+  }, [district, row.Domain, campaigns]);
 
   const titleName = titleCaseName(row.District);
   const stateFull = STATE_NAMES[row.State] ?? row.State;
@@ -576,7 +591,60 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
             </div>
           )}
 
-          {data.signals.length === 0 && data.topics.length === 0 && data.persona.length === 0 && (
+          {/* Leads Insights — per-contact lead rows for this district.
+              Dark-header table styled to match the Intent Report mockup.
+              Defensive on `leads` — an old API build may not return it. */}
+          {data.leads && data.leads.length > 0 && (
+            <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
+              <div style={{ background: "var(--ink)", color: "var(--surface)", padding: "10px 18px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 10, fontFamily: "var(--f-body)" }}>
+                  <span style={{ fontSize: 12, letterSpacing: ".1em", textTransform: "uppercase", fontWeight: 700 }}>Leads Insights</span>
+                  <span style={{ fontSize: 12, opacity: 0.75 }}>{data.leads.length} record{data.leads.length === 1 ? "" : "s"}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cols = ["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Phone", "Campaign", "Segment", "Asset"]
+                      .map((k) => ({ display_name: k, base_type: "type/Text" }));
+                    const rows = data.leads.map((l) => [l.Date, l.First, l.Last, l.Title, l.Email, l.State, l.Phone, l.Campaign, l.Segment, l.Asset]);
+                    exportToCsv(`${titleName}-Leads`, cols as never, rows as never);
+                  }}
+                  style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: "var(--surface)", cursor: "pointer", fontSize: 12.5, fontFamily: "var(--f-body)", fontWeight: 600, padding: 0 }}
+                >
+                  <Download size={13} /> Export
+                </button>
+              </div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 960, borderCollapse: "collapse", fontSize: 13, fontFamily: "var(--f-body)" }}>
+                  <thead>
+                    <tr>
+                      {["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Phone", "Campaign", "Segment", "Asset"].map((h) => (
+                        <th key={h} style={{ textAlign: "left", padding: "10px 14px", fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".06em", borderBottom: "1px solid var(--line)", whiteSpace: "nowrap", background: "var(--sunk)" }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.leads.map((l, i) => (
+                      <tr key={i} style={{ borderBottom: i === data.leads.length - 1 ? "none" : "1px solid var(--line)" }}>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)", whiteSpace: "nowrap" }}>{l.Date}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.First}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Last}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Title}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)", wordBreak: "break-word" }}>{l.Email}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--muted)" }}>{l.State}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)", whiteSpace: "nowrap" }}>{l.Phone}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Campaign}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Segment}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Asset}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {data.signals.length === 0 && data.topics.length === 0 && data.persona.length === 0 && (data.leads?.length ?? 0) === 0 && (
             <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "14px 18px", fontSize: 13, color: "var(--muted)" }}>
               No account intelligence, topics, or persona activity recorded for this district.
             </div>

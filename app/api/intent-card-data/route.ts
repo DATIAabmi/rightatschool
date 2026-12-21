@@ -54,6 +54,18 @@ interface TopicRow {
   Score: number;
   Date: string;
 }
+interface LeadRow {
+  Date: string;
+  First: string;
+  Last: string;
+  Title: string;
+  Email: string;
+  State: string;
+  Phone: string;
+  Campaign: string;
+  Segment: string;
+  Asset: string;
+}
 
 function sqlStr(v: string): string {
   return `'${v.replace(/[\u2018\u2019\u201B]/g, "'").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
@@ -103,8 +115,9 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = req.nextUrl;
     const district = searchParams.get("district") ?? "";
+    const domain   = searchParams.get("domain")   ?? "";
     if (!district) {
-      return NextResponse.json({ persona: [], signals: [], topics: [] });
+      return NextResponse.json({ persona: [], signals: [], topics: [], leads: [] });
     }
     const districtVal = sqlStr(district);
 
@@ -258,12 +271,81 @@ LIMIT 25`;
     // that column so the rest of the card still populates.
     const sqlSignalsFallback = sqlSignals.replace(/\s*source_text\s+AS\s+SourceText,\n/, "");
 
-    const [personaResult, topicsResult, signalsResult] = await Promise.all([
+    // Leads Insights drill-in — per-contact rows for THIS district. Mirrors
+    // the Leads Insights page query (q174-data) but scoped to the picked
+    // district (joined through the same `district_domains` CTE above, so a
+    // lead's email domain lands under the district even when firmographic
+    // disagrees with the dashboard spelling).
+    const domainClause = domain
+      ? ` OR LOWER(sl.email_domain) = LOWER(${sqlStr(domain)})`
+      : "";
+    const sqlLeads = `${districtDomainsCte},
+scoped_leads AS (
+  SELECT
+    la.email,
+    LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)])  AS email_domain,
+    la.last_active_date                           AS last_active_date,
+    UPPER(a.campaign_key_2)                       AS campaign,
+    'K12.GEN'                                     AS segment,
+    LOWER(a.asset_code)                           AS asset
+  FROM ${LEAD_ACTIVITY_TABLE} la,
+       UNNEST(la.lead_activity) a
+  WHERE la.email IS NOT NULL
+    AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    ${laCampaignFilter}
+),
+lead_demog AS (
+  SELECT
+    la.email,
+    (SELECT d.value FROM UNNEST(la.lead_demog) d
+       WHERE LOWER(d.key) IN ('first_name','firstname','fname')
+         AND d.value IS NOT NULL AND d.value != '' LIMIT 1) AS first_name,
+    (SELECT d.value FROM UNNEST(la.lead_demog) d
+       WHERE LOWER(d.key) IN ('last_name','lastname','lname')
+         AND d.value IS NOT NULL AND d.value != '' LIMIT 1) AS last_name,
+    (SELECT d.value FROM UNNEST(la.lead_demog) d
+       WHERE LOWER(d.key) IN ('job_title','title')
+         AND d.value IS NOT NULL AND d.value != '' LIMIT 1) AS title,
+    (SELECT d.value FROM UNNEST(la.lead_demog) d
+       WHERE LOWER(d.key) IN ('phone','phone_number','phonenumber','telephone')
+         AND d.value IS NOT NULL AND d.value != '' LIMIT 1) AS phone
+  FROM ${LEAD_ACTIVITY_TABLE} la
+),
+firm_by_domain AS (
+  SELECT LOWER(SPLIT(domain, '/')[SAFE_OFFSET(0)])  AS email_domain,
+         MAX(NULLIF(TRIM(organization), ''))        AS organization,
+         MAX(NULLIF(UPPER(TRIM(state)), ''))        AS state
+  FROM ${ACCOUNT_FIRMOGRAPHIC_TABLE}
+  WHERE domain IS NOT NULL AND domain != ''
+  GROUP BY email_domain
+)
+SELECT
+  FORMAT_DATE('%m/%d/%y', MAX(sl.last_active_date))    AS Date,
+  INITCAP(ANY_VALUE(ld.first_name))                    AS First,
+  INITCAP(ANY_VALUE(ld.last_name))                     AS Last,
+  ANY_VALUE(ld.title)                                  AS Title,
+  sl.email                                             AS Email,
+  COALESCE(firm.state, '')                             AS State,
+  ANY_VALUE(ld.phone)                                  AS Phone,
+  ANY_VALUE(sl.campaign)                               AS Campaign,
+  ANY_VALUE(sl.segment)                                AS Segment,
+  ANY_VALUE(sl.asset)                                  AS Asset
+FROM scoped_leads sl
+LEFT JOIN lead_demog     ld   ON ld.email          = sl.email
+LEFT JOIN firm_by_domain firm ON firm.email_domain = sl.email_domain
+WHERE sl.email_domain IN (SELECT email_domain FROM district_domains)
+  ${domainClause}
+GROUP BY sl.email, firm.organization, firm.state
+ORDER BY MAX(sl.last_active_date) DESC
+LIMIT 500`;
+
+    const [personaResult, topicsResult, signalsResult, leadsResult] = await Promise.all([
       runQuery(sqlPersona).catch(() => ({ cols: [], rows: [] })),
       runQuery(sqlTopics).catch(() => ({ cols: [], rows: [] })),
       runQuery(sqlSignals).catch(() =>
         runQuery(sqlSignalsFallback).catch(() => ({ cols: [], rows: [] })),
       ),
+      runQuery(sqlLeads).catch(() => ({ cols: [], rows: [] })),
     ]);
 
     const persona: PersonaRow[] = personaResult.rows.map((r) => {
@@ -299,8 +381,24 @@ LIMIT 25`;
       };
     });
 
-    return NextResponse.json({ persona, signals, topics });
+    const leads: LeadRow[] = leadsResult.rows.map((r) => {
+      const o = asObj(leadsResult.cols, r);
+      return {
+        Date:     String(o["Date"] ?? ""),
+        First:    String(o["First"] ?? ""),
+        Last:     String(o["Last"] ?? ""),
+        Title:    String(o["Title"] ?? ""),
+        Email:    String(o["Email"] ?? ""),
+        State:    String(o["State"] ?? ""),
+        Phone:    String(o["Phone"] ?? ""),
+        Campaign: String(o["Campaign"] ?? ""),
+        Segment:  String(o["Segment"] ?? ""),
+        Asset:    String(o["Asset"] ?? ""),
+      };
+    });
+
+    return NextResponse.json({ persona, signals, topics, leads });
   } catch (err) {
-    return NextResponse.json({ persona: [], signals: [], topics: [], error: String(err) });
+    return NextResponse.json({ persona: [], signals: [], topics: [], leads: [], error: String(err) });
   }
 }

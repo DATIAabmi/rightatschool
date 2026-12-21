@@ -2,6 +2,7 @@
 
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
 import { ChevronDown, Loader2, ArrowUp, ArrowDown, ArrowUpDown, Download, Info, X } from "lucide-react";
 import DashboardHeader from "@/components/DashboardHeader";
 import { useFilter } from "@/components/FilterContext";
@@ -9,7 +10,8 @@ import MetabaseProviderWrapper from "@/components/MetabaseProvider";
 import MultiSelectDropdown from "@/components/MultiSelectDropdown";
 import LeadsSummaryPanel from "@/components/LeadsSummaryPanel";
 import { exportToCsv } from "@/lib/exportCsv";
-import { buildIntentReportHref } from "@/lib/intentReportLink";
+import { normalizeJobTitle } from "@/lib/jobFunctionCategories";
+
 function fetchFieldOptions(field: "district" | "state" | "job_function" | "content_name") {
   return (q: string) =>
     fetch(`/api/filter-search?field=${field}&q=${encodeURIComponent(q)}`)
@@ -70,12 +72,14 @@ type SortDir = "asc" | "desc";
 interface SortState { col: number; dir: SortDir }
 
 const SORT_COLUMNS = [
-  { label: "District",        index: 0 },
-  { label: "Domain",          index: 1 },
-  { label: "Campaign",        index: 2 },
-  { label: "State",           index: 3 },
-  { label: "Job Function",    index: 4 },
-  { label: "Total Downloads", index: 5 },
+  { label: "Organization",   index: 0  },
+  { label: "Domain",         index: 1  },
+  { label: "State",          index: 2  },
+  { label: "Campaign",       index: 3  },
+  { label: "Date",           index: 4  },
+  { label: "Last",           index: 6  },
+  { label: "Title",          index: 7  },
+  { label: "Email Address",  index: 8  },
 ];
 
 function SortDropdown({ sort, onSort }: { sort: SortState; onSort: (s: SortState) => void }) {
@@ -97,7 +101,7 @@ function SortDropdown({ sort, onSort }: { sort: SortState; onSort: (s: SortState
         className="flex items-center gap-2 px-3 py-2 border border-gray-300 rounded-lg bg-white hover:border-blue-400 transition-colors">
         <ArrowUpDown size={13} className="text-gray-400" />
         <span className="text-gray-400 text-[13px] font-bold uppercase tracking-wider">Sort by:</span>
-        <span className="text-blue-600 font-semibold" style={{ fontSize: 13 }}>{current?.label ?? "Total Downloads"}</span>
+        <span className="text-blue-600 font-semibold" style={{ fontSize: 13 }}>{current?.label ?? "Organization"}</span>
         <span className="text-gray-400 text-xs">{sort.dir === "asc" ? "↑" : "↓"}</span>
         <ChevronDown size={13} className="text-gray-400 shrink-0" />
       </button>
@@ -124,21 +128,35 @@ type Col = { display_name: string; base_type: string };
 type Row = (string | number | null)[];
 const NUMBER_TYPES = new Set(["type/Integer","type/BigInteger","type/Float","type/Decimal","type/Number"]);
 
-// Raw: 0=District 1=Domain 2=Campaign 3=State 4=Job Function 5=Total Downloads 6=Intel
+// Raw: 0=Organization 1=Domain 2=State 3=Campaign 4=Date 5=First 6=Last
+//      7=Title 8=Email Address 9=Phone 10=Segment 11=Asset
+//
+// track = CSS Grid track sizing. Fixed-pixel tracks for short identifier
+// cells (state/campaign/date/segment/asset/phone) so numbers never wrap;
+// minmax() tracks for text cells so they fill available width on wide
+// monitors and shrink on narrow ones. wrap = "nowrap" truncates with
+// ellipsis; "wrap" lets long values break on word boundaries.
 const LI_COLS = [
-  { label: "#",               width: 36,  align: "center" as const, colIdx: -1 },
-  { label: "District",        width: 340, align: "left"   as const, colIdx: 0  },
-  { label: "Domain",          width: 200, align: "left"   as const, colIdx: 1  },
-  { label: "State",           width: 70,  align: "center" as const, colIdx: 3  },
-  { label: "Campaign",        width: 80,  align: "center" as const, colIdx: 2  },
-  { label: "Job Function",    width: 380, align: "left"   as const, colIdx: 4  },
-  { label: "Total Downloads", width: 110, align: "center" as const, colIdx: 5  },
+  { label: "#",             track: "40px",                 align: "center" as const, colIdx: -1, wrap: "nowrap" as const, pad: "tight"   as const },
+  { label: "Organization",  track: "minmax(220px, 1.6fr)", align: "left"   as const, colIdx: 0,  wrap: "wrap"   as const, pad: "default" as const },
+  { label: "Domain",        track: "minmax(160px, 1fr)",   align: "left"   as const, colIdx: 1,  wrap: "nowrap" as const, pad: "default" as const },
+  { label: "State",         track: "60px",                 align: "center" as const, colIdx: 2,  wrap: "nowrap" as const, pad: "tight"   as const },
+  { label: "Campaign",      track: "76px",                 align: "center" as const, colIdx: 3,  wrap: "nowrap" as const, pad: "tight"   as const },
+  { label: "Date",          track: "96px",                 align: "center" as const, colIdx: 4,  wrap: "nowrap" as const, pad: "tight"   as const },
+  { label: "First",         track: "minmax(80px, 0.6fr)",  align: "left"   as const, colIdx: 5,  wrap: "nowrap" as const, pad: "default" as const },
+  { label: "Last",          track: "minmax(90px, 0.7fr)",  align: "left"   as const, colIdx: 6,  wrap: "nowrap" as const, pad: "default" as const },
+  { label: "Title",         track: "minmax(200px, 1.4fr)", align: "left"   as const, colIdx: 7,  wrap: "wrap"   as const, pad: "default" as const },
+  { label: "Email Address", track: "minmax(220px, 1.8fr)", align: "left"   as const, colIdx: 8,  wrap: "wrap"   as const, pad: "default" as const },
+  { label: "Segment",       track: "84px",                 align: "center" as const, colIdx: 10, wrap: "nowrap" as const, pad: "tight"   as const },
+  { label: "Asset",         track: "96px",                 align: "center" as const, colIdx: 11, wrap: "nowrap" as const, pad: "tight"   as const },
+  { label: "Phone",         track: "132px",                align: "left"   as const, colIdx: 9,  wrap: "nowrap" as const, pad: "tight"   as const },
 ];
-const LI_GRID = LI_COLS.map(c => `${c.width}px`).join(" ");
+const LI_GRID = LI_COLS.map(c => c.track).join(" ");
 
-function DataTable({ cols, rows, sort, onSort }: {
+function DataTable({ cols, rows, sort, onDistrictClick }: {
   cols: Col[]; rows: Row[];
   sort: SortState; onSort: (s: SortState) => void;
+  onDistrictClick: (district: string, domain: string, campaign: string) => void;
 }) {
   if (rows.length === 0) {
     return <div className="flex items-center justify-center h-64 text-gray-400 text-sm">No results</div>;
@@ -163,18 +181,33 @@ function DataTable({ cols, rows, sort, onSort }: {
             const j = cd.colIdx;
             const cell = row[j];
             const isNum = NUMBER_TYPES.has(cols[j]?.base_type);
-            const display = cell === null || cell === undefined ? "" : String(cell);
+            const text = cell === null || cell === undefined ? "" : String(cell);
+            const wrapStyle: React.CSSProperties = cd.wrap === "wrap"
+              ? { overflowWrap: "break-word", minWidth: 0 }
+              : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 };
+            const padCls = cd.pad === "tight" ? "px-2 py-1.5" : "px-4 py-1.5";
+            if (j === 0) {
+              return (
+                <span key={j}
+                      className={`${padCls} flex items-center justify-start`}
+                      style={wrapStyle}>
+                  <button
+                    onClick={() => onDistrictClick(text, String(row[1] ?? ""), String(row[3] ?? ""))}
+                    className="text-left hover:underline font-medium text-blue-600"
+                    title="View Intent Report for this organization"
+                    style={{ overflow: "hidden", textOverflow: "ellipsis" }}
+                  >
+                    {text}
+                  </button>
+                </span>
+              );
+            }
             return (
               <span key={j}
-                    className={`px-4 py-1.5 text-gray-800 flex items-center ${cd.align === "center" ? "justify-center" : cd.align === "right" ? "justify-end" : "justify-start"} ${isNum ? "tabular-nums" : ""}`}
-                    style={{ overflowWrap: "anywhere" }}>
-                {j === 0 && display ? (
-                  <a href={buildIntentReportHref(display, String(row[1] ?? ""), String(row[2] ?? ""))}
-                     className="text-blue-600 hover:underline font-medium"
-                     title="View Intent Report">
-                    {display}
-                  </a>
-                ) : display}
+                    title={cd.wrap === "nowrap" ? text : undefined}
+                    className={`${padCls} text-gray-800 flex items-center ${cd.align === "center" ? "justify-center" : "justify-start"} ${isNum ? "tabular-nums" : ""}`}
+                    style={wrapStyle}>
+                {text}
               </span>
             );
           })}
@@ -185,6 +218,7 @@ function DataTable({ cols, rows, sort, onSort }: {
 }
 
 function LeadsInsightsContent() {
+  const router = useRouter();
   const { campaign, dateStart, dateEnd, resetSignal } = useFilter();
   const [filterDistrict, setFilterDistrict] = useState<string[]>([]);
   const [showDefs, setShowDefs] = useState(false);
@@ -195,10 +229,21 @@ function LeadsInsightsContent() {
   const [districtFilteredStates, setDistrictFilteredStates] = useState<string[]>([]);
   const [cols, setCols] = useState<Col[]>([]);
   const [allRows, setAllRows] = useState<Row[]>([]);
-  const rows = useMemo(
-    () => (filterDomain.length ? allRows.filter((r) => filterDomain.includes(String(r[1] ?? ""))) : allRows),
-    [allRows, filterDomain],
-  );
+  const rows = useMemo(() => {
+    // Raw layout: 0=Organization 1=Domain 2=State 3=Campaign 4=Date 5=First
+    //            6=Last 7=Title 8=Email 9=Phone 10=Segment 11=Asset
+    let filtered = allRows;
+    if (filterDomain.length) {
+      filtered = filtered.filter((r) => filterDomain.includes(String(r[1] ?? "")));
+    }
+    if (filterJobFunction.length) {
+      filtered = filtered.filter((r) => filterJobFunction.includes(normalizeJobTitle(String(r[7] ?? ""))));
+    }
+    if (filterContentName.length) {
+      filtered = filtered.filter((r) => filterContentName.includes(String(r[11] ?? "")));
+    }
+    return filtered;
+  }, [allRows, filterDomain, filterJobFunction, filterContentName]);
   const searchDomains = (query: string): Promise<string[]> => {
     const ql = query.trim().toLowerCase();
     const opts = [...new Set(allRows.map((r) => String(r[1] ?? "")).filter(Boolean))].sort();
@@ -220,10 +265,10 @@ function LeadsInsightsContent() {
     }
   };
 
-  // Raw col 3 = State. Update available states whenever district-filtered rows reload (no state filter active).
+  // Raw col 2 = State. Update available states whenever district-filtered rows reload (no state filter active).
   useEffect(() => {
     if (filterDistrict.length > 0 && filterState.length === 0) {
-      const states = [...new Set(allRows.map((r) => String(r[3] ?? "")).filter(Boolean))].sort();
+      const states = [...new Set(allRows.map((r) => String(r[2] ?? "")).filter(Boolean))].sort();
       setDistrictFilteredStates(states);
     } else if (filterDistrict.length === 0) {
       setDistrictFilteredStates([]);
@@ -242,7 +287,7 @@ function LeadsInsightsContent() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [sort, setSort] = useState<SortState>({ col: 5, dir: "desc" });
+  const [sort, setSort] = useState<SortState>({ col: 0, dir: "asc" });
 
   const titleBarRef = useRef<HTMLDivElement>(null);
   const [titleBarHeight, setTitleBarHeight] = useState(0);
@@ -268,10 +313,10 @@ function LeadsInsightsContent() {
     if (filterState.length)       params.set("state",       filterState.join(","));
     filterJobFunction.forEach((v) => params.append("jobFunction", v));
     filterContentName.forEach((v) => params.append("contentName", v));
-    // Cache-bust: schema changed 2026-12-03 (per-lead grouping, native SQL).
-    params.set("v", "per-lead-1");
+    // Cache-bust: schema changed 2026-12-21 (per-contact 12-col layout).
+    params.set("v", "per-contact-1");
 
-    fetch(`/api/q174-data?${params.toString()}`)
+    fetch(`/api/q174-data?${params.toString()}`, { cache: "no-store" })
       .then(async (r) => {
         const text = await r.text();
         if (!text.trim()) return { cols: [], rows: [] };
@@ -303,6 +348,7 @@ function LeadsInsightsContent() {
     <div style={{ position: "fixed", top: 0, left: "12rem", right: 0, bottom: 0,
                   display: "flex", flexDirection: "column", background: "var(--page)", zIndex: 1 }}>
       <div style={{ flexShrink: 0, padding: "16px 24px 0" }}>
+        <div style={{ maxWidth: 2200, margin: "0 auto" }}>
         <DashboardHeader />
 
         {/* Filter + sort row */}
@@ -328,10 +374,11 @@ function LeadsInsightsContent() {
         </div>
 
         {showDefs && <DefinitionsModal onClose={() => setShowDefs(false)} />}
+        </div>
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflow: "auto", WebkitOverflowScrolling: "touch", padding: "0 24px 24px" }}>
-        <div style={{ minWidth: 1150, width: "100%" }}>
+        <div style={{ minWidth: 1500, maxWidth: 2200, width: "100%", margin: "0 auto" }}>
         <LeadsSummaryPanel districts={filterDistrict} states={filterState} />
         <div ref={titleBarRef} className="sticky top-0 z-20 bg-gray-900 text-white px-5 py-3 rounded-t-xl flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -342,12 +389,13 @@ function LeadsInsightsContent() {
           </div>
           {rows.length > 0 && (
             <button onClick={() => {
-                // Raw order: 0=District 1=Domain 2=Campaign 3=State 4=Job Function 5=Total Downloads 6=SBM
-                // Desired: District, Domain, State, Campaign, Job Function, Total Downloads (Intel excluded)
-                const ORDER = [0, 1, 3, 2, 4, 5];
+                // Per-contact layout — export all 12 columns in display order:
+                // Organization, Domain, State, Campaign, Date, First, Last,
+                // Title, Email Address, Phone, Segment, Asset.
+                const ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
                 const exportCols = ORDER.map((i) => cols[i]).filter(Boolean);
                 const exportRows = rows.map((r) => ORDER.map((i) => r[i]));
-                exportToCsv("DATIA ABMxi-Leads-Insights", exportCols, exportRows);
+                exportToCsv("Right-At-School-Leads-Insights", exportCols, exportRows);
               }}
               className="flex items-center gap-1.5 text-xs text-gray-300 hover:text-white transition-colors">
               <Download size={13} /> Export
@@ -369,7 +417,7 @@ function LeadsInsightsContent() {
                  style={{ fontSize: 10, top: titleBarHeight, display: "grid", gridTemplateColumns: LI_GRID }}>
               {LI_COLS.map((cd, i) => (
                 <span key={i}
-                  className={`px-3 py-2 inline-flex items-center gap-0.5 select-none ${cd.colIdx >= 0 ? "cursor-pointer hover:opacity-70" : ""} ${cd.align === "center" ? "justify-center" : "justify-start"}`}
+                  className={`${cd.pad === "tight" ? "px-2 py-2" : "px-4 py-2"} inline-flex items-center gap-0.5 select-none whitespace-nowrap ${cd.colIdx >= 0 ? "cursor-pointer hover:opacity-70" : ""} ${cd.align === "center" ? "justify-center" : "justify-start"}`}
                   onClick={cd.colIdx >= 0 ? () => setSort({ col: cd.colIdx, dir: sort.col === cd.colIdx && sort.dir === "desc" ? "asc" : "desc" }) : undefined}>
                   {cd.label}
                   {cd.colIdx >= 0 && (sort.col === cd.colIdx
@@ -379,7 +427,16 @@ function LeadsInsightsContent() {
               ))}
             </div>
             <div className="border border-t-0 border-gray-200 rounded-b-xl shadow-sm" style={{ overflow: "clip" }}>
-              <DataTable cols={cols} rows={rows} sort={sort} onSort={setSort} />
+              <DataTable cols={cols} rows={rows} sort={sort} onSort={setSort}
+                onDistrictClick={(d, dom, rowCamp) => {
+                  const params = new URLSearchParams();
+                  if (d)   params.set("district", d);
+                  if (dom) params.set("domain",   dom);
+                  const campCode = (rowCamp && rowCamp.split(":")[0].trim())
+                    || campaign[0]?.split(":")[0].trim();
+                  if (campCode) params.set("campaign", campCode);
+                  router.push(`/intent-report?${params.toString()}`);
+                }} />
             </div>
           </>
         )}

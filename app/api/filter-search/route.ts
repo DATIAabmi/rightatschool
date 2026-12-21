@@ -1,119 +1,75 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
-import { JOB_FUNCTION_CATEGORIES, normalizeJobTitle } from "@/lib/jobFunctionCategories";
-import { CLIENT_CAMPAIGN_NAME_PATTERN } from "@/lib/tables";
+import { JOB_FUNCTION_CATEGORIES } from "@/lib/jobFunctionCategories";
+import {
+  ACCOUNT_FIRMOGRAPHIC_TABLE,
+  EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_KEY_PATTERN,
+  EXPERIENCE_DETAIL_TABLE,
+  LEAD_ACTIVITY_TABLE,
+  SIGNALS_TITLE_PATTERN,
+  CLIENT_CAMPAIGN_NAME_PATTERN,
+} from "@/lib/tables";
 
-const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
+const METABASE_URL = (process.env.NEXT_PUBLIC_METABASE_URL ?? "").replace(/\/+$/, "");
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
-const TABLE = "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_scoring`";
 
-const FIELD_MAP: Record<string, string> = {
-  district: "topic_district",
-  domain: "email_domain",
-  state: "state",
-  job_function: "job_title",
+// RAS-specific creative catalog (asset_code ↔ asset_name ↔ asset_type).
+// Not part of ECDI — carries this client's own ad asset metadata.
+const AD_PERF_TABLE =
+  "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_ad_performance`";
+
+// RAS-scoped set of organization/domain/state values. Union of:
+//   • ecdi_experience_detail  (Bombora/signal rows for RAS, by title pattern)
+//   • ecdi_lead_activity      (leads for RAS, by campaign_key_1 pattern)
+//   • email_event_datia       (per-respondent engagements, same pattern)
+// Projected through ecdi_account_firmographic_flatten so we only surface
+// orgs that actually have RAS activity — otherwise the shared firmographic
+// table would return every K-12 district on the platform.
+function rasAccountScopeCte(): string {
+  return `
+  WITH ras_domains AS (
+    SELECT DISTINCT LOWER(custom_domain) AS d FROM ${EXPERIENCE_DETAIL_TABLE}
+    WHERE custom_spreadsheet_title LIKE '${SIGNALS_TITLE_PATTERN}'
+      AND custom_domain IS NOT NULL
+    UNION DISTINCT
+    SELECT DISTINCT LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)]) AS d
+    FROM ${LEAD_ACTIVITY_TABLE} la, UNNEST(la.lead_activity) a
+    WHERE la.email IS NOT NULL
+      AND a.campaign_key_1 LIKE '${EMAIL_EVENT_KEY_PATTERN}'
+    UNION DISTINCT
+    SELECT DISTINCT LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Domain')) AS d
+    FROM ${EMAIL_EVENT_DATIA_TABLE}
+    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE '${EMAIL_EVENT_KEY_PATTERN}'
+      AND JSON_EXTRACT_SCALAR(additional_data, '$.Domain') IS NOT NULL
+  ),
+  ras_accounts AS (
+    SELECT DISTINCT
+      firm.organization,
+      LOWER(SPLIT(firm.domain, '/')[SAFE_OFFSET(0)]) AS domain,
+      UPPER(firm.state)                              AS state
+    FROM ${ACCOUNT_FIRMOGRAPHIC_TABLE} firm
+    JOIN ras_domains rd
+      ON rd.d = LOWER(SPLIT(firm.domain, '/')[SAFE_OFFSET(0)])
+    WHERE firm.organization IS NOT NULL
+  )`;
+}
+
+// Firmographic-backed fields (scoped through ras_accounts CTE above).
+const FIRM_FIELDS: Record<string, string> = {
+  district: "organization",
+  domain:   "domain",
+  state:    "state",
 };
 
-const UNNEST_FIELD_MAP: Record<string, { unnest: string; col: string }> = {
-  content_name: { unnest: "sc.engagement", col: "eng.asset_name" },
+// Fields that live on RAS's own ad_performance table.
+const AD_PERF_FIELDS: Record<string, string> = {
+  asset_code:   "asset_code",
+  content_name: "asset_name",
 };
 
-// Fields that live on a non-scoring table. asset_code is the clean short
-// code ("asset01", "asset02", …) in the ad-performance table, parallel
-// to the longer asset_name title.
-const ALT_TABLE_FIELDS: Record<string, { table: string; col: string }> = {
-  asset_code: {
-    table: "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_ad_performance`",
-    col: "asset_code",
-  },
-};
-
-export async function GET(req: NextRequest) {
-  const { searchParams } = req.nextUrl;
-  const field = searchParams.get("field") ?? "";
-  const q = (searchParams.get("q") ?? "").trim();
-
-  // Identifier dropdown — single value that echoes the canonical RAS
-  // identifier used to scope `ecdi_dashboard_campaign` ("rightatschool2025").
-  // Mirrors the Stepping Stones "Segment" filter shape; a future multi-IO
-  // scenario just drops in a second entry without a UI change. BOMBORA_CAMPAIGN_IO
-  // ("11564.K12.GEN") is a separate key used only to scope Bombora signals
-  // + the email_event_datia / lead_activity tables, and isn't what users
-  // recognize this account by.
-  if (field === "identifier") {
-    const values = [CLIENT_CAMPAIGN_NAME_PATTERN.replace(/%/g, "")];
-    const filtered = q
-      ? values.filter((v) => v.toLowerCase().includes(q.toLowerCase()))
-      : values;
-    return cachedJson({ values: filtered });
-  }
-
-  // Job function uses normalized categories derived from raw job_title values.
-  if (field === "job_function") {
-    const allLabels = JOB_FUNCTION_CATEGORIES.map((c) => c.label);
-    const values = q
-      ? allLabels.filter((l) => l.toLowerCase().includes(q.toLowerCase()))
-      : allLabels;
-    return cachedJson({ values });
-  }
-
-  // Alternate-table queries — e.g. asset_code on ad_performance.
-  if (field in ALT_TABLE_FIELDS) {
-    const { table, col } = ALT_TABLE_FIELDS[field];
-    const safeQ = q.replace(/"/g, "");
-    const where = safeQ
-      ? `WHERE ${col} IS NOT NULL AND ${col} != '' AND LOWER(${col}) LIKE LOWER("%${safeQ}%")`
-      : `WHERE ${col} IS NOT NULL AND ${col} != ''`;
-    const sql = `SELECT DISTINCT ${col} FROM ${table} ${where} ORDER BY ${col} LIMIT 200`;
-    const res = await fetch(`${METABASE_URL}/api/dataset`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
-      body: JSON.stringify({ database: DB_ID, type: "native", native: { query: sql }, middleware: { "js-int-to-string?": true } }),
-    });
-    const data = await res.json();
-    if (data?.error) return NextResponse.json({ values: [], error: String(data.error).slice(0, 300) });
-    const values: string[] = (data?.data?.rows ?? []).map((r: string[]) => r[0]).filter(Boolean);
-    return cachedJson({ values });
-  }
-
-  // Content name queries from UNNEST(sc.engagement)
-  if (field in UNNEST_FIELD_MAP) {
-    const { unnest, col: unnestCol } = UNNEST_FIELD_MAP[field];
-    const safeQ = q.replace(/"/g, "");
-    const whereClause = safeQ
-      ? `WHERE ${unnestCol} IS NOT NULL AND ${unnestCol} != 'null' AND LOWER(${unnestCol}) LIKE LOWER("%${safeQ}%")`
-      : `WHERE ${unnestCol} IS NOT NULL AND ${unnestCol} != 'null'`;
-    const sql = `SELECT DISTINCT ${unnestCol} FROM ${TABLE} sc, UNNEST(${unnest}) AS eng ${whereClause} ORDER BY ${unnestCol} LIMIT 200`;
-    const res = await fetch(`${METABASE_URL}/api/dataset`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
-      body: JSON.stringify({ database: DB_ID, type: "native", native: { query: sql }, middleware: { "js-int-to-string?": true } }),
-    });
-    const data = await res.json();
-    const values: string[] = (data?.data?.rows ?? []).map((r: string[]) => r[0]).filter(Boolean);
-    return cachedJson({ values });
-  }
-
-  const col = FIELD_MAP[field];
-  if (!col) return NextResponse.json({ values: [] });
-
-  // Optional state constraint for district lookups
-  const stateParam = searchParams.get("state") ?? "";
-  const stateValues = stateParam ? stateParam.split(",").map((s) => s.trim().replace(/"/g, "")).filter(Boolean) : [];
-  const stateClause = stateValues.length
-    ? `AND state IN (${stateValues.map((s) => `"${s}"`).join(",")})`
-    : "";
-
-  // A real search term gets a much higher cap so "select all shown" in the
-  // UI doesn't silently miss matches past the limit — an empty query (just
-  // browsing on open) stays capped low since that list is only a preview.
-  const limit = q ? 1000 : 50;
-  const safeQ = q.replace(/"/g, "");
-  const sql = safeQ
-    ? `SELECT DISTINCT ${col} FROM ${TABLE} WHERE LOWER(${col}) LIKE LOWER("%${safeQ}%") AND ${col} IS NOT NULL AND ${col} != "" ${stateClause} ORDER BY ${col} LIMIT ${limit}`
-    : `SELECT DISTINCT ${col} FROM ${TABLE} WHERE ${col} IS NOT NULL AND ${col} != "" ${stateClause} ORDER BY ${col} LIMIT ${limit}`;
-
+async function runNative(sql: string): Promise<string[]> {
   const res = await fetch(`${METABASE_URL}/api/dataset`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
@@ -124,8 +80,70 @@ export async function GET(req: NextRequest) {
       middleware: { "js-int-to-string?": true },
     }),
   });
-
   const data = await res.json();
-  const values: string[] = (data?.data?.rows ?? []).map((r: string[]) => r[0]).filter(Boolean);
-  return cachedJson({ values });
+  return (data?.data?.rows ?? []).map((r: string[]) => r[0]).filter(Boolean);
+}
+
+export async function GET(req: NextRequest) {
+  const { searchParams } = req.nextUrl;
+  const field = searchParams.get("field") ?? "";
+  const q = (searchParams.get("q") ?? "").trim();
+  const safeQ = q.replace(/"/g, "");
+
+  // Identifier dropdown — single value today ("11564.K12.GEN"). Shape kept
+  // multi-select to match Brivo / Stepping Stones so a second IO can drop
+  // in without a UI change.
+  if (field === "identifier") {
+    const values = [CLIENT_CAMPAIGN_NAME_PATTERN.replace(/%/g, "")];
+    const filtered = q ? values.filter((v) => v.toLowerCase().includes(q.toLowerCase())) : values;
+    return cachedJson({ values: filtered });
+  }
+
+  // Job function is a client-side category list derived from lead_demog
+  // values; just filter the preset labels by the query string.
+  if (field === "job_function") {
+    const allLabels = JOB_FUNCTION_CATEGORIES.map((c) => c.label);
+    const values = q ? allLabels.filter((l) => l.toLowerCase().includes(q.toLowerCase())) : allLabels;
+    return cachedJson({ values });
+  }
+
+  // ad_performance lookups (RAS-specific table, no scoping needed).
+  if (field in AD_PERF_FIELDS) {
+    const col = AD_PERF_FIELDS[field];
+    const where = safeQ
+      ? `WHERE ${col} IS NOT NULL AND ${col} != '' AND LOWER(${col}) LIKE LOWER("%${safeQ}%")`
+      : `WHERE ${col} IS NOT NULL AND ${col} != ''`;
+    const sql = `SELECT DISTINCT ${col} FROM ${AD_PERF_TABLE} ${where} ORDER BY ${col} LIMIT 200`;
+    return cachedJson({ values: await runNative(sql) });
+  }
+
+  // Firmographic fields (district / domain / state) scoped to RAS activity
+  // through the ras_accounts CTE — otherwise the state filter would return
+  // every K-12 district across every DATIA client.
+  const firmCol = FIRM_FIELDS[field];
+  if (!firmCol) return NextResponse.json({ values: [] });
+
+  const stateParam = searchParams.get("state") ?? "";
+  const stateValues = stateParam
+    ? stateParam.split(",").map((s) => s.trim().replace(/"/g, "")).filter(Boolean)
+    : [];
+  const stateClause = stateValues.length
+    ? `AND state IN (${stateValues.map((s) => `"${s.toUpperCase()}"`).join(",")})`
+    : "";
+
+  // A real search term gets a higher cap so "select all shown" never silently
+  // misses matches past the limit; an empty query (just browsing on open)
+  // stays capped low since that list is only a preview.
+  const limit = q ? 1000 : 50;
+  const searchClause = safeQ
+    ? `AND LOWER(${firmCol}) LIKE LOWER("%${safeQ}%")`
+    : "";
+
+  const sql = `${rasAccountScopeCte()}
+    SELECT DISTINCT ${firmCol} FROM ras_accounts
+    WHERE ${firmCol} IS NOT NULL AND ${firmCol} != ""
+      ${stateClause} ${searchClause}
+    ORDER BY ${firmCol} LIMIT ${limit}`;
+
+  return cachedJson({ values: await runNative(sql) });
 }

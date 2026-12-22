@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cachedJson } from "@/lib/apiCache";
 import {
+  CAMPAIGN_RESOURCES_SCOPED_TABLE,
   DASHBOARD_CAMPAIGN_FACT,
   EMAIL_EVENT_DATIA_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
@@ -34,8 +35,13 @@ const DB_ID = 34;
 //   The legacy ad-performance table stacked ad clicks and email opens into
 //   a single `clicks` column; ECDI splits them, so we sum both to match.
 //
-// Engaged Users → email_event_datia COUNT(DISTINCT email) scoped by
-//   campaign_key_1 LIKE '%11564.K12.GEN%' + additional_data.$.Campaign = '<c#>'.
+// Engaged Users / Email Opens → email_event_datia JOINed to the phase's
+//   marketing_email resource IDs on `ecdi_campaign_resources`
+//   (`campaign_resource_id = '11564.K12.GEN-C<N>'` → `UNNEST(marketing_email)`
+//   → `resource_id`), matched on `email_event_datia.email_id`. Multi-phase
+//   rollup falls back to `campaign_resource_id LIKE '11564.K12.GEN-%'`.
+//   This retires the prior `additional_data.$.campaign_key_1` + Campaign
+//   scope, which under-counted per Terry 2026-12-22.
 //
 // Leads → ecdi_lead_activity COUNT(DISTINCT la.email) scoped by
 //   campaign_key_1 LIKE '%11564.K12.GEN%' + campaign_key_2 = '<c#>'.
@@ -83,24 +89,33 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
 
   // ─── Email opens from email_event_datia ─────────────────────────────────
   // Powers both the Engagements tile (COUNT of rows) and the UEU tile
-  // (COUNT DISTINCT email). Every RAS email event is tagged campaign_key_1
-  // = '…11564.K12.GEN…' with additional_data.$.Campaign = lowercase short
-  // code (c1…c7).
-  const emailCampaignClause = shortCode
-    ? `AND LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) = ${sqlStr(shortCode)}`
-    : "";
+  // (COUNT DISTINCT email). Scoped by joining e.email_id to the phase's
+  // marketing_email[].resource_id on ecdi_campaign_resources. When a phase
+  // is picked we filter on `campaign_resource_id = '11564.K12.GEN-C<N>'`;
+  // otherwise we broaden to `LIKE '11564.K12.GEN-%'` so a multi-phase
+  // rollup covers every RAS phase.
+  const campaignResourceClause = phase
+    ? `campaign_resource_id = ${sqlStr(`11564.K12.GEN-${phase}`)}`
+    : `campaign_resource_id LIKE '11564.K12.GEN-%'`;
+  const campaignEmailsCte = `(
+    SELECT me.resource_id
+    FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
+    CROSS JOIN UNNEST(marketing_email) AS me
+    WHERE ${campaignResourceClause}
+  )`;
   const emailDateClause = dateStart && dateEnd
-    ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    ? `AND DATE(e.event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
     : "";
-  const emailOpensSql = `SELECT COUNT(*) FROM ${EMAIL_EVENT_DATIA_TABLE}
-    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
-      ${emailCampaignClause}
-      ${emailDateClause}`;
-  const engagedUsersSql = `SELECT COUNT(DISTINCT email) FROM ${EMAIL_EVENT_DATIA_TABLE}
-    WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
-      ${emailCampaignClause}
-      ${emailDateClause}
-      AND email IS NOT NULL`;
+  const emailOpensSql = `SELECT COUNT(*)
+    FROM ${EMAIL_EVENT_DATIA_TABLE} e
+    JOIN ${campaignEmailsCte} AS campaign_emails
+      ON e.email_id = campaign_emails.resource_id
+    WHERE 1=1 ${emailDateClause}`;
+  const engagedUsersSql = `SELECT COUNT(DISTINCT e.email)
+    FROM ${EMAIL_EVENT_DATIA_TABLE} e
+    JOIN ${campaignEmailsCte} AS campaign_emails
+      ON e.email_id = campaign_emails.resource_id
+    WHERE e.email IS NOT NULL ${emailDateClause}`;
 
   // ─── Leads from ecdi_lead_activity ──────────────────────────────────────
   // Nested lead_activity[].campaign_key_2 carries the lowercase C# code and

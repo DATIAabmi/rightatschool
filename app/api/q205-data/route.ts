@@ -3,6 +3,7 @@ import { CAMPAIGNS } from "@/lib/campaigns";
 import {
   CAMPAIGN_RESOURCES_SCOPED_TABLE,
   DASHBOARD_CAMPAIGN_FACT,
+  EMAIL_EVENT_DATIA_TABLE,
 } from "@/lib/tables";
 
 export const maxDuration = 60;
@@ -112,64 +113,116 @@ export async function GET(req: NextRequest) {
     ? `AND DATE(dc.date) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
     : "";
 
+  // Email date clause mirrors the ad date clause but keys off event_dt_tm.
+  const emailDateClause = dateStart && dateEnd
+    ? `AND DATE(e.event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const emailChannelFilter = channels.length
+    ? (channels.includes("Email") ? "" : "AND 1=0")
+    : "";
+
   // Per-phase ad_set_id scope (Terry 2026-12-20). The phase_resources CTE
   // flattens ecdi_campaign_resources → one row per (phase, ad_set_id)
   // carrying the phase's campaign_start_date / campaign_end_date, which
   // we then JOIN against ecdi_dashboard_campaign on ad_set_id + date
-  // window. This replaces the old advertiser + campaign_name LIKE scope,
-  // which silently summed data across every phase the UI had picked
-  // instead of narrowing to only the selected phases' ad sets.
+  // window.
+  //
+  // marketing_email[] on the same resource row carries {resource_id,
+  // asset_code}. Email events (email_event_datia.email_id = resource_id)
+  // get bucketed per-asset via that struct, so the Content Engagements
+  // Channel cell shows "Email" alongside Facebook / LinkedIn / Offsite
+  // for assets that were actually emailed (not for ones that were ad-only).
   const sql = `
 WITH phase_resources AS (
   SELECT
     REGEXP_EXTRACT(cr.campaign_resource_id, r'-(C\\d+)$') AS phase,
     cr.campaign_start_date,
     cr.campaign_end_date,
-    ads.resource_id AS ad_set_id
-  FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE} cr, UNNEST(cr.ad_set) ads
+    cr.ad_set,
+    cr.marketing_email
+  FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE} cr
   WHERE cr.campaign_resource_id IN ${sqlInList(resourceIds)}
 ),
-asset_metrics AS (
+phase_ad_sets AS (
+  SELECT pr.phase, pr.campaign_start_date, pr.campaign_end_date,
+         ads.resource_id AS ad_set_id
+  FROM phase_resources pr, UNNEST(pr.ad_set) ads
+),
+phase_emails AS (
+  SELECT pr.phase, pr.campaign_start_date, pr.campaign_end_date,
+         me.resource_id                   AS email_id,
+         LOWER(CAST(me.asset_code AS STRING)) AS asset_code
+  FROM phase_resources pr, UNNEST(pr.marketing_email) me
+),
+ad_metrics AS (
   SELECT
-    LOWER(CAST(dc.asset_code AS STRING))                             AS asset_code,
-    STRING_AGG(DISTINCT ${channelLabelExpr}, ', ' ORDER BY ${channelLabelExpr}) AS Channel,
-    STRING_AGG(DISTINCT pr.phase,            ', ' ORDER BY pr.phase)            AS Campaign,
-    SUM(COALESCE(dc.impressions, 0))                                  AS Impressions,
-    SUM(COALESCE(dc.clicks,      0))                                  AS Clicks
+    LOWER(CAST(dc.asset_code AS STRING)) AS asset_code,
+    STRING_AGG(DISTINCT ${channelLabelExpr}, ', ' ORDER BY ${channelLabelExpr}) AS channel_list,
+    STRING_AGG(DISTINCT pas.phase,          ', ' ORDER BY pas.phase)            AS campaign_list,
+    SUM(COALESCE(dc.impressions, 0))     AS impressions,
+    SUM(COALESCE(dc.clicks,      0))     AS clicks
   FROM ${DASHBOARD_CAMPAIGN_FACT} dc
-  JOIN phase_resources pr
-    ON dc.ad_set_id = pr.ad_set_id
-   AND dc.date BETWEEN pr.campaign_start_date AND pr.campaign_end_date
+  JOIN phase_ad_sets pas
+    ON dc.ad_set_id = pas.ad_set_id
+   AND dc.date BETWEEN pas.campaign_start_date AND pas.campaign_end_date
   WHERE dc.asset_code IS NOT NULL
     AND CAST(dc.asset_code AS STRING) != ''
     ${channelFilterClause}
     ${dateClause}
   GROUP BY asset_code
 ),
+email_metrics AS (
+  SELECT
+    pe.asset_code                                      AS asset_code,
+    STRING_AGG(DISTINCT pe.phase, ', ' ORDER BY pe.phase) AS campaign_list,
+    COUNT(*)                                           AS email_events
+  FROM ${EMAIL_EVENT_DATIA_TABLE} e
+  JOIN phase_emails pe
+    ON e.email_id = pe.email_id
+  WHERE pe.asset_code IS NOT NULL
+    AND pe.asset_code != ''
+    ${emailDateClause}
+    ${emailChannelFilter}
+  GROUP BY pe.asset_code
+),
+asset_metrics AS (
+  SELECT
+    COALESCE(a.asset_code, em.asset_code) AS asset_code,
+    CASE
+      WHEN a.channel_list IS NULL AND COALESCE(em.email_events, 0) > 0 THEN 'Email'
+      WHEN COALESCE(em.email_events, 0) > 0 THEN CONCAT(a.channel_list, ', Email')
+      ELSE a.channel_list
+    END                                                       AS Channel,
+    COALESCE(a.campaign_list, em.campaign_list, '')           AS Campaign,
+    COALESCE(a.impressions, 0)                                AS Impressions,
+    COALESCE(a.clicks, 0) + COALESCE(em.email_events, 0)      AS Clicks
+  FROM ad_metrics a
+  FULL OUTER JOIN email_metrics em ON em.asset_code = a.asset_code
+),
 ad_perf AS (
   -- Static asset metadata (image/name/URL). Legacy table kept ONLY as a
   -- lookup — never read for analytics.
   SELECT
-    LOWER(CAST(asset_code AS STRING))     AS asset_code,
-    ANY_VALUE(DASH_Image_URL)             AS image,
-    ANY_VALUE(asset_name)                 AS asset_name,
-    ANY_VALUE(URL)                        AS url
+    LOWER(CAST(asset_code AS STRING)) AS asset_code,
+    ANY_VALUE(DASH_Image_URL)         AS image,
+    ANY_VALUE(asset_name)             AS asset_name,
+    ANY_VALUE(URL)                    AS url
   FROM ${AD_PERF_TABLE}
   WHERE asset_code IS NOT NULL
   GROUP BY asset_code
 )
 SELECT
-  ap.image                                                          AS Image,
-  COALESCE(ap.asset_name, am.asset_code)                            AS \`Asset Name\`,
-  ap.url                                                            AS \`Asset Link\`,
-  COALESCE(am.Campaign, '')                                         AS Campaign,
-  COALESCE(am.Channel, '')                                          AS Channel,
-  am.Impressions                                                    AS Impressions,
-  am.Clicks                                                         AS Clicks,
+  ap.image                                           AS Image,
+  COALESCE(ap.asset_name, am.asset_code)             AS \`Asset Name\`,
+  ap.url                                             AS \`Asset Link\`,
+  COALESCE(am.Campaign, '')                          AS Campaign,
+  COALESCE(am.Channel, '')                           AS Channel,
+  am.Impressions                                     AS Impressions,
+  am.Clicks                                          AS Clicks,
   CONCAT(
-    ROUND(SAFE_DIVIDE(am.Clicks, am.Impressions) * 100, 2),
+    ROUND(SAFE_DIVIDE(am.Clicks, NULLIF(am.Impressions, 0)) * 100, 2),
     '%'
-  )                                                                 AS CTR
+  )                                                  AS CTR
 FROM asset_metrics am
 LEFT JOIN ad_perf ap ON ap.asset_code = am.asset_code
 WHERE am.Impressions > 0 OR am.Clicks > 0

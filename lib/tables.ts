@@ -91,6 +91,49 @@ export const EMAIL_EVENT_DATIA_TABLE = t("stg_ecdi_email", "email_event_datia");
 export const EMAIL_EVENT_KEY_PATTERN  = "%11564.K12.GEN%";
 
 /**
+ * ECDI email event stream (same shape as `email_event_datia` but the newer
+ * cross-client table — one row per per-recipient email_event). Used by the
+ * Unique Engaged Users tool's Part 3.
+ */
+export const EMAIL_EVENT_ECDI_TABLE = t("stg_ecdi_email", "ecdi_email_event");
+
+/**
+ * Per-page web activity stream. Carries `page_path` + `device_id` per hit.
+ * Used by the Unique Engaged Users tool to match anonymous landing-page
+ * visitors to known users via device_id → ecdi_user_alias.
+ */
+export const WEB_ACTIVITY_TABLE = t("stg_ecdi_web", "ecdi_web_activity");
+
+/**
+ * Identity graph. Each row is a known/unknown user with a nested array of
+ * device_ids they've been seen on. Used by the Unique Engaged Users tool
+ * (Part 2 device match + Part 3 @datiak12.io exclusion).
+ */
+export const USER_ALIAS_TABLE = t("stg_ecdi_user", "ecdi_user_alias");
+
+/**
+ * Per-phase RAS landing-page paths, keyed by phase code (C1..C8…).
+ *
+ * Powers Part 2 of the Unique Engaged Users SQL: anonymous landing-page
+ * visitors matched to known users via device_id. Add new phase pages here
+ * as campaigns launch; the no-phase (multi-campaign rollup) branch takes
+ * the union of every value.
+ */
+export const CAMPAIGN_WEB_PAGE_PATHS: Record<string, string[]> = {
+  C7: ["/rightatschoolc7asset7", "/rightatschoolc7"],
+  C8: ["/valleystreamsuccessstoryrasc8"],
+};
+
+/** Returns the lowercase page_path list for a phase, or the union when phase is empty / unknown. */
+export function campaignWebPagePaths(phase: string): string[] {
+  const upper = phase.trim().toUpperCase();
+  const own = CAMPAIGN_WEB_PAGE_PATHS[upper];
+  if (own && own.length) return own.map((p) => p.toLowerCase());
+  const all = Object.values(CAMPAIGN_WEB_PAGE_PATHS).flat();
+  return Array.from(new Set(all.map((p) => p.toLowerCase())));
+}
+
+/**
  * LiveLens per-event stream. Carries newer Bombora topic + engagement data
  * that hasn't landed in the bulk GCS dump yet. Row has an `additional_data`
  * JSON blob keyed on $.Topic_Name / $.Composite_Score / $.Domain / $.State /

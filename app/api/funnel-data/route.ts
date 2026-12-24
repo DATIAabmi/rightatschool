@@ -4,11 +4,15 @@ import {
   CAMPAIGN_RESOURCES_SCOPED_TABLE,
   DASHBOARD_CAMPAIGN_FACT,
   EMAIL_EVENT_DATIA_TABLE,
+  EMAIL_EVENT_ECDI_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
   LEAD_ACTIVITY_TABLE,
+  USER_ALIAS_TABLE,
+  WEB_ACTIVITY_TABLE,
   advertiserScope,
   campaignPhase,
   campaignShortCodeLower,
+  campaignWebPagePaths,
   rasAdSetScope,
 } from "@/lib/tables";
 
@@ -88,12 +92,12 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
   const shortCode = campaignShortCodeLower(campaign);
 
   // ─── Email opens from email_event_datia ─────────────────────────────────
-  // Powers both the Engagements tile (COUNT of rows) and the UEU tile
-  // (COUNT DISTINCT email). Scoped by joining e.email_id to the phase's
-  // marketing_email[].resource_id on ecdi_campaign_resources. When a phase
-  // is picked we filter on `campaign_resource_id = '11564.K12.GEN-C<N>'`;
-  // otherwise we broaden to `LIKE '11564.K12.GEN-%'` so a multi-phase
-  // rollup covers every RAS phase.
+  // Powers the Engagements tile (COUNT of rows). Scoped by joining
+  // e.email_id to the phase's marketing_email[].resource_id on
+  // ecdi_campaign_resources. When a phase is picked we filter on
+  // `campaign_resource_id = '11564.K12.GEN-C<N>'`; otherwise we broaden to
+  // `LIKE '11564.K12.GEN-%'` so a multi-phase rollup covers every RAS
+  // phase.
   const campaignResourceClause = phase
     ? `campaign_resource_id = ${sqlStr(`11564.K12.GEN-${phase}`)}`
     : `campaign_resource_id LIKE '11564.K12.GEN-%'`;
@@ -111,11 +115,76 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
     JOIN ${campaignEmailsCte} AS campaign_emails
       ON e.email_id = campaign_emails.resource_id
     WHERE 1=1 ${emailDateClause}`;
-  const engagedUsersSql = `SELECT COUNT(DISTINCT e.email)
-    FROM ${EMAIL_EVENT_DATIA_TABLE} e
-    JOIN ${campaignEmailsCte} AS campaign_emails
-      ON e.email_id = campaign_emails.resource_id
-    WHERE e.email IS NOT NULL ${emailDateClause}`;
+
+  // ─── Unique Engaged Users — 3-part sum (Terry 2026-12-24) ───────────────
+  // Part 1: lead form submissions scoped by `ecdi_campaign_resources.lead[]`
+  //         → joined to ecdi_lead_activity on lead_activity_primary_key.
+  // Part 2: anonymous landing-page visits (ecdi_web_activity.page_path IN
+  //         the phase's known paths) matched to known identities via
+  //         device_id → ecdi_user_alias.
+  // Part 3: email respondent identities (distinct ecdi_primary_key +
+  //         email_id + event_type on ecdi_email_event) scoped by the
+  //         phase's marketing_email[].resource_id.
+  //
+  // All three parts exclude @datiak12.io addresses. The three counts are
+  // summed; no cross-part dedup (matches the authoritative SQL exactly).
+  // Multi-phase rollup falls back to the K12.GEN-% resource LIKE and the
+  // union of every configured phase page_path.
+  const pagePaths = campaignWebPagePaths(phase);
+  const pagePathsList = pagePaths.length
+    ? pagePaths.map((p) => sqlStr(p)).join(", ")
+    : "''"; // empty list → Part 2 = 0
+  const engagedUsersSql = `WITH campaign_leads AS (
+      SELECT DISTINCT l.resource_id AS lead_activity_primary_key
+      FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE} c
+      CROSS JOIN UNNEST(c.lead) AS l
+      WHERE ${campaignResourceClause}
+    ),
+    part1 AS (
+      SELECT COUNT(*) AS cnt
+      FROM campaign_leads cl
+      JOIN ${LEAD_ACTIVITY_TABLE} la
+        ON la.lead_activity_primary_key = cl.lead_activity_primary_key
+      WHERE LOWER(TRIM(la.email)) NOT LIKE '%@datiak12.io'
+    ),
+    ras_visits AS (
+      SELECT device_id
+      FROM ${WEB_ACTIVITY_TABLE}
+      WHERE LOWER(page_path) IN (${pagePathsList})
+    ),
+    known_users AS (
+      SELECT DISTINCT user_id, email, device
+      FROM ${USER_ALIAS_TABLE}
+      CROSS JOIN UNNEST(device_id) AS device
+      WHERE is_known_user = TRUE
+        AND LOWER(TRIM(email)) NOT LIKE '%@datiak12.io'
+    ),
+    part2 AS (
+      SELECT COUNT(DISTINCT k.user_id) AS cnt
+      FROM ras_visits w
+      LEFT JOIN known_users k ON w.device_id = k.device
+      WHERE k.user_id IS NOT NULL
+    ),
+    campaign_emails AS (
+      SELECT DISTINCT me.resource_id AS email_id
+      FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE} c
+      CROSS JOIN UNNEST(c.marketing_email) AS me
+      WHERE ${campaignResourceClause}
+    ),
+    email_respondents AS (
+      SELECT DISTINCT ee.ecdi_primary_key, ee.email_id, ee.event_type
+      FROM ${EMAIL_EVENT_ECDI_TABLE} ee
+      JOIN campaign_emails ce ON ee.email_id = ce.email_id
+      WHERE ee.ecdi_primary_key NOT IN (
+        SELECT ecdi_primary_key
+        FROM ${USER_ALIAS_TABLE}
+        WHERE LOWER(TRIM(email)) LIKE '%@datiak12.io'
+      )
+    ),
+    part3 AS (SELECT COUNT(*) AS cnt FROM email_respondents)
+    SELECT (SELECT cnt FROM part1)
+         + (SELECT cnt FROM part2)
+         + (SELECT cnt FROM part3) AS total`;
 
   // ─── Leads from ecdi_lead_activity ──────────────────────────────────────
   // Nested lead_activity[].campaign_key_2 carries the lowercase C# code and

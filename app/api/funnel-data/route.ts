@@ -91,30 +91,68 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
   // ─── Shared short-code narrowing (c1…c7) ────────────────────────────────
   const shortCode = campaignShortCodeLower(campaign);
 
-  // ─── Email opens from email_event_datia ─────────────────────────────────
-  // Powers the Engagements tile (COUNT of rows). Scoped by joining
-  // e.email_id to the phase's marketing_email[].resource_id on
-  // ecdi_campaign_resources. When a phase is picked we filter on
-  // `campaign_resource_id = '11564.K12.GEN-C<N>'`; otherwise we broaden to
+  // ─── Engagements — one combined query (Terry 2026-12-25) ────────────────
+  // ad_clicks + email_opens, both scoped by the phase's resource IDs and
+  // its campaign_start_date..campaign_end_date window, pulled from
+  // `ecdi_campaign_resources` in a single phase_resource CTE. When a
+  // phase is picked we filter on `campaign_resource_id =
+  // '11564.K12.GEN-C<N>'` (LIMIT 1); otherwise we broaden to
   // `LIKE '11564.K12.GEN-%'` so a multi-phase rollup covers every RAS
-  // phase.
+  // phase — the ad_set / marketing_email IDs union across phases and
+  // the date window becomes MIN/MAX across their windows.
+  //
+  // `campaignResourceClause` is also used by the Unique Engaged Users SQL
+  // below (`CROSS JOIN UNNEST(lead)` and `CROSS JOIN UNNEST(marketing_email)`
+  // on ecdi_campaign_resources).
   const campaignResourceClause = phase
     ? `campaign_resource_id = ${sqlStr(`11564.K12.GEN-${phase}`)}`
     : `campaign_resource_id LIKE '11564.K12.GEN-%'`;
-  const campaignEmailsCte = `(
-    SELECT me.resource_id
-    FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
-    CROSS JOIN UNNEST(marketing_email) AS me
-    WHERE ${campaignResourceClause}
-  )`;
-  const emailDateClause = dateStart && dateEnd
-    ? `AND DATE(e.event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+  const phaseResourceWhere = phase
+    ? `WHERE ${campaignResourceClause} LIMIT 1`
+    : `WHERE ${campaignResourceClause}`;
+  const userDateAd = dateStart && dateEnd
+    ? ` AND c.date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
     : "";
-  const emailOpensSql = `SELECT COUNT(*)
-    FROM ${EMAIL_EVENT_DATIA_TABLE} e
-    JOIN ${campaignEmailsCte} AS campaign_emails
-      ON e.email_id = campaign_emails.resource_id
-    WHERE 1=1 ${emailDateClause}`;
+  const userDateEmail = dateStart && dateEnd
+    ? ` AND DATE(e.event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  const assetClauseAd = assets.length
+    ? ` AND LOWER(c.asset_code) IN (${assets.map((a) => sqlStr(a.toLowerCase())).join(", ")})`
+    : "";
+  const phaseStartExpr = phase
+    ? `(SELECT campaign_start_date FROM phase_resource)`
+    : `(SELECT MIN(campaign_start_date) FROM phase_resource)`;
+  const phaseEndExpr = phase
+    ? `(SELECT campaign_end_date FROM phase_resource)`
+    : `(SELECT MAX(campaign_end_date) FROM phase_resource)`;
+  const engagementsSql = `WITH phase_resource AS (
+      SELECT campaign_start_date, campaign_end_date, ad_set, marketing_email
+      FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
+      ${phaseResourceWhere}
+    ),
+    phase_ad_set_ids AS (
+      SELECT ads.resource_id AS id
+      FROM phase_resource CROSS JOIN UNNEST(ad_set) AS ads
+    ),
+    phase_email_ids AS (
+      SELECT me.resource_id AS id
+      FROM phase_resource CROSS JOIN UNNEST(marketing_email) AS me
+    ),
+    ad_clicks AS (
+      SELECT COALESCE(SUM(c.clicks), 0) AS clicks
+      FROM ${DASHBOARD_CAMPAIGN_FACT} AS c
+      WHERE c.ad_set_id IN (SELECT id FROM phase_ad_set_ids)
+        AND c.date BETWEEN ${phaseStartExpr} AND ${phaseEndExpr}
+        ${userDateAd}${assetClauseAd}
+    ),
+    email_opens AS (
+      SELECT COUNT(*) AS opens
+      FROM ${EMAIL_EVENT_DATIA_TABLE} AS e
+      WHERE e.email_id IN (SELECT id FROM phase_email_ids)
+        AND DATE(e.event_dt_tm) BETWEEN ${phaseStartExpr} AND ${phaseEndExpr}
+        ${userDateEmail}
+    )
+    SELECT (SELECT clicks FROM ad_clicks) + (SELECT opens FROM email_opens) AS engagements`;
 
   // ─── Unique Engaged Users — 3-part sum (Terry 2026-12-24) ───────────────
   // Part 1: lead form submissions scoped by `ecdi_campaign_resources.lead[]`
@@ -198,18 +236,15 @@ async function fetchFunnelForCampaign(campaign: string, dateStart: string, dateE
       AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
       ${leadsCampaignClause}`;
 
-  const [r_imp, r_clk, r_emo, r_egu, r_leads] = await Promise.all([
+  const [r_imp, r_eng, r_egu, r_leads] = await Promise.all([
     runSQL(`${dcPreamble} SELECT SUM(c.impressions) FROM ${DASHBOARD_CAMPAIGN_FACT} c ${dcWhere}`),
-    runSQL(`${dcPreamble} SELECT COALESCE(SUM(c.clicks), 0) FROM ${DASHBOARD_CAMPAIGN_FACT} c ${dcWhere}`),
-    runSQL(emailOpensSql),
+    runSQL(engagementsSql),
     runSQL(engagedUsersSql),
     runSQL(leadsSql),
   ]);
 
-  const impressions = Number(r_imp?.[0]  ?? 0);
-  const adClicks    = Number(r_clk?.[0]  ?? 0);
-  const emailOpens  = Number(r_emo?.[0]  ?? 0);
-  const engagements = adClicks + emailOpens;
+  const impressions = Number(r_imp?.[0] ?? 0);
+  const engagements = Number(r_eng?.[0] ?? 0);
   const ctr = impressions > 0
     ? `${(engagements / impressions * 100).toFixed(2)}%`
     : null;

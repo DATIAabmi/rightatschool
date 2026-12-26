@@ -3,12 +3,13 @@ import { cachedJson } from "@/lib/apiCache";
 import { JOB_FUNCTION_CATEGORIES } from "@/lib/jobFunctionCategories";
 import {
   ACCOUNT_FIRMOGRAPHIC_TABLE,
+  CAMPAIGN_RESOURCES_SCOPED_TABLE,
+  CLIENT_ADVERTISER,
   EMAIL_EVENT_DATIA_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
   EXPERIENCE_DETAIL_TABLE,
   LEAD_ACTIVITY_TABLE,
   SIGNALS_TITLE_PATTERN,
-  CLIENT_CAMPAIGN_NAME_PATTERN,
 } from "@/lib/tables";
 
 const METABASE_URL = (process.env.NEXT_PUBLIC_METABASE_URL ?? "").replace(/\/+$/, "");
@@ -97,19 +98,28 @@ export async function GET(req: NextRequest) {
   const q = (searchParams.get("q") ?? "").trim();
   const safeQ = q.replace(/"/g, "");
 
-  // Identifier dropdown — single value today ("11564.K12.GEN", aliased
-  // in the UI to "rightatschool2025" per Terry 2026-12-26). Shape kept
-  // multi-select to match Brivo / Stepping Stones so a second IO can
-  // drop in without a UI change.
+  // Identifier dropdown — live-queried from ecdi_campaign_resources
+  // (every distinct campaign_io on RIGHT AT SCHOOL). Aliased to
+  // "rightatschool2025" in the UI per Terry 2026-12-26; a second IO
+  // launched for RAS would surface automatically. Shape kept
+  // multi-select to match Brivo / Stepping Stones.
   //
   // Nothing downstream currently reads the identifier value; it's purely
   // visual. If a second IO ever needs backend scoping, resolve the alias
   // back to the raw campaign_io before using it in SQL.
   if (field === "identifier") {
-    const raw = CLIENT_CAMPAIGN_NAME_PATTERN.replace(/%/g, "");
-    const values = [IDENTIFIER_ALIASES[raw] ?? raw];
-    const filtered = q ? values.filter((v) => v.toLowerCase().includes(q.toLowerCase())) : values;
-    return cachedJson({ values: filtered });
+    const sql = `SELECT DISTINCT campaign_io
+      FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
+      WHERE advertiser = '${CLIENT_ADVERTISER}'
+        AND campaign_io IS NOT NULL
+      ORDER BY campaign_io
+      LIMIT 200`;
+    const raw = await runNative(sql);
+    const aliased = raw.map((v) => IDENTIFIER_ALIASES[v] ?? v);
+    const values = q
+      ? aliased.filter((v) => v.toLowerCase().includes(q.toLowerCase()))
+      : aliased;
+    return cachedJson({ values });
   }
 
   // Job function is a client-side category list derived from lead_demog

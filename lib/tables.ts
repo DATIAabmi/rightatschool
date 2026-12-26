@@ -169,6 +169,12 @@ export const LEAD_ACTIVITY_TABLE = t("stg_ecdi_lead", "ecdi_lead_activity");
  */
 export const ACCOUNT_FIRMOGRAPHIC_TABLE = t("stg_ecdi_account",    "ecdi_account_firmographic_flatten");
 export const EXPERIENCE_DETAIL_TABLE    = t("stg_ecdi_experience", "ecdi_experience_detail");
+/**
+ * RAS-specific experience detail with `custom_experience_fields` JSON column
+ * (holds account_id, Domain, etc.) and scope via `additional_data.campaign_key_1`.
+ * Used by the Engaged Users By District breakdown.
+ */
+export const EXPERIENCE_DETAIL_EBCG_TABLE = t("stg_ecdi_experience", "experience_detail_ebcg");
 export const BOMBORA_TOPICS_TABLE       = t("stg_bombora",         "stg_bombora_topics_gcs");
 
 export const SIGNALS_TITLE_PATTERN      = "%11564.K12.GEN%";

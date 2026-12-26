@@ -660,11 +660,16 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
 function IntentReportInner() {
   const { resetSignal } = useFilter();
   // Deep-link params from Engaged Users: ?campaign=C7&district=...&domain=...
-  // The domain is folded into the district search because it also matches
-  // the free-text search filter.
+  // When both are present, prefer the domain as the search token — Domain
+  // is the unique, deterministic identifier per row, while the District
+  // name is an ANY_VALUE of firm.organization that can differ slightly
+  // between the two routes for the same domain, causing the row to be
+  // filtered out and never auto-expanded.
   const searchParams = useSearchParams();
   const initialCampaign = searchParams.get("campaign");
-  const initialDistrict = searchParams.get("district") ?? searchParams.get("domain") ?? "";
+  const initialDomain   = searchParams.get("domain") ?? "";
+  const initialDistrict = searchParams.get("district") ?? "";
+  const initialSearch   = initialDomain || initialDistrict;
 
   // All rows from API
   const [allRows, setAllRows] = useState<DistrictRow[]>([]);
@@ -673,7 +678,7 @@ function IntentReportInner() {
 
   // Filters (client-side except date)
   const [campFilter, setCampFilter] = useState<string[]>(initialCampaign ? [initialCampaign] : ["C7"]);
-  const [districtSearch, setDistrictSearch] = useState(initialDistrict);
+  const [districtSearch, setDistrictSearch] = useState(initialSearch);
   const [stateFilter, setStateFilter] = useState<string[]>([]);
   const [scoreMin, setScoreMin] = useState("");
   const [scoreMax, setScoreMax] = useState("");
@@ -749,25 +754,27 @@ function IntentReportInner() {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
-  // When a deep-link lands with ?district=… (and optionally ?domain=…),
-  // auto-expand the matching row the first time rows arrive so the user
-  // doesn't have to click again to see the drill-down.
+  // When a deep-link lands with ?district=… and/or ?domain=…, auto-expand
+  // the matching row the first time rows arrive so the user doesn't have
+  // to click again to see the drill-down. Prefer Domain match when the
+  // URL included one — Domain is the unique per-row key and avoids the
+  // District-substring brittleness described above.
   useEffect(() => {
     if (autoExpandedRef.current) return;
-    if (!initialDistrict || allRows.length === 0) return;
+    if (!initialSearch || allRows.length === 0) return;
+    const domainQ = initialDomain.toLowerCase();
     const distQ = initialDistrict.toLowerCase();
-    const domainQ = (searchParams.get("domain") ?? "").toLowerCase();
     const match = allRows.find((r) => {
       const d = r.District.toLowerCase();
       const dom = (r.Domain ?? "").toLowerCase();
-      if (domainQ) return d.includes(distQ) && dom === domainQ;
+      if (domainQ) return dom === domainQ;
       return d.includes(distQ);
     });
     if (match) {
       setExpandedRow(`${match.District}|${match.Domain}`);
       autoExpandedRef.current = true;
     }
-  }, [allRows, initialDistrict, searchParams]);
+  }, [allRows, initialSearch, initialDomain, initialDistrict]);
 
   // Unique campaign options from data
   const campaignOptions = [...new Set(allRows.map((r) => r.Campaign).filter(Boolean))].sort();

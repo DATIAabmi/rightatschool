@@ -20,6 +20,13 @@ const DB_ID = 34;
 const AD_PERF_TABLE =
   "`prj-datia-prod-e530.df_gcp_campaign_cbl_prod.prod_cbl_rightatschool_2025_ad_performance`";
 
+// Display-only aliases for the Segment dropdown. The raw campaign_io
+// identifier ("11564.K12.GEN") is renamed to a friendlier project label
+// ("rightatschool2025") in the UI. Extend as more IOs come online.
+const IDENTIFIER_ALIASES: Record<string, string> = {
+  "11564.K12.GEN": "rightatschool2025",
+};
+
 // RAS-scoped set of organization/domain/state values. Union of:
 //   • ecdi_experience_detail  (Bombora/signal rows for RAS, by title pattern)
 //   • ecdi_lead_activity      (leads for RAS, by campaign_key_1 pattern)
@@ -90,11 +97,17 @@ export async function GET(req: NextRequest) {
   const q = (searchParams.get("q") ?? "").trim();
   const safeQ = q.replace(/"/g, "");
 
-  // Identifier dropdown — single value today ("11564.K12.GEN"). Shape kept
-  // multi-select to match Brivo / Stepping Stones so a second IO can drop
-  // in without a UI change.
+  // Identifier dropdown — single value today ("11564.K12.GEN", aliased
+  // in the UI to "rightatschool2025" per Terry 2026-12-26). Shape kept
+  // multi-select to match Brivo / Stepping Stones so a second IO can
+  // drop in without a UI change.
+  //
+  // Nothing downstream currently reads the identifier value; it's purely
+  // visual. If a second IO ever needs backend scoping, resolve the alias
+  // back to the raw campaign_io before using it in SQL.
   if (field === "identifier") {
-    const values = [CLIENT_CAMPAIGN_NAME_PATTERN.replace(/%/g, "")];
+    const raw = CLIENT_CAMPAIGN_NAME_PATTERN.replace(/%/g, "");
+    const values = [IDENTIFIER_ALIASES[raw] ?? raw];
     const filtered = q ? values.filter((v) => v.toLowerCase().includes(q.toLowerCase())) : values;
     return cachedJson({ values: filtered });
   }

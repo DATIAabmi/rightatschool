@@ -6,10 +6,9 @@ import {
   BOMBORA_TOPICS_TABLE,
   EMAIL_EVENT_DATIA_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
-  EXPERIENCE_DETAIL_TABLE,
+  EXPERIENCE_DETAIL_EBCG_TABLE,
   LEAD_ACTIVITY_TABLE,
   SIGNALS_SHEET_TABLE,
-  SIGNALS_TITLE_PATTERN,
 } from "@/lib/tables";
 
 export const maxDuration = 60;
@@ -94,11 +93,13 @@ async function fetchData(
     ? `AND UPPER(a.campaign_key_2) IN (${codesUpper.map(sqlStr).join(",")})`
     : "";
   const sigCampaignClause = codesUpper.length
-    ? `AND UPPER(custom_Campaign) IN (${codesUpper.map(sqlStr).join(",")})`
+    ? `AND UPPER(JSON_VALUE(additional_data, '$.campaign_key_2')) IN (${codesUpper.map(sqlStr).join(",")})`
     : "";
-  const emailCampaignClause = codesUpper.length
-    ? `AND UPPER(JSON_EXTRACT_SCALAR(additional_data, '$.Campaign')) IN (${codesUpper.map(sqlStr).join(",")})`
-    : "";
+  // Per Terry's authoritative Engaged Users SQL (2026-12-26): email
+  // engagements scope by campaign_io only, not per-phase $.Campaign — so
+  // Engagements/Engaged Users on the drill-through card match the row
+  // totals on Engaged Users By District. The per-phase narrowing still
+  // happens on leads / signals / bombora.
   const emailDateClause = hasDate
     ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
     : "";
@@ -162,25 +163,28 @@ account_leads AS (
 ),
 
 -- ─── Signals (Intel Y/N) + last signal date per domain ──────────────
+-- Ported 2026-12-26 off ecdi_experience_detail onto experience_detail_ebcg
+-- (JSON custom_experience_fields + additional_data scope) to match the
+-- Engaged Users By District row the user clicked. signal_date reads
+-- custom_date from JSON and falls back to DATE(last_modified_date).
 signals_by_account AS (
   SELECT
-    custom_account_id AS account_id,
-    LOWER(SPLIT(APPROX_TOP_COUNT(custom_Domain, 1)[OFFSET(0)].value, '/')[SAFE_OFFSET(0)]) AS signal_domain,
-    COUNT(*)                                                        AS signal_count,
-    -- custom_date is NULL on ~40% of RAS signal rows and typed STRING
-    -- while last_modified_date is TIMESTAMP, so parse custom_date to
-    -- DATE first and fall back to DATE(last_modified_date) when the
-    -- signal has no explicit date (confirmed 2026-12-20: Two Rock
-    -- Union, Omaha Public showed Latest Activity blank because every
-    -- row for their domain had custom_date NULL).
+    JSON_VALUE(custom_experience_fields, '$.account_id') AS account_id,
+    LOWER(SPLIT(
+      APPROX_TOP_COUNT(JSON_VALUE(custom_experience_fields, '$.Domain'), 1)[OFFSET(0)].value,
+      '/'
+    )[SAFE_OFFSET(0)]) AS signal_domain,
+    COUNT(*)                                             AS signal_count,
     MAX(COALESCE(
-      SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(CAST(custom_date AS STRING), 1, 10)),
+      SAFE.PARSE_DATE('%Y-%m-%d',
+        SUBSTR(CAST(JSON_VALUE(custom_experience_fields, '$.custom_date') AS STRING), 1, 10)),
       DATE(last_modified_date)
-    ))                                                              AS last_signal_date,
-    STRING_AGG(DISTINCT UPPER(custom_Campaign), ', ')               AS signal_campaigns
-  FROM ${EXPERIENCE_DETAIL_TABLE}
-  WHERE custom_account_id IS NOT NULL AND custom_account_id != ''
-    AND custom_spreadsheet_title LIKE ${sqlStr(SIGNALS_TITLE_PATTERN)}
+    ))                                                   AS last_signal_date,
+    STRING_AGG(DISTINCT UPPER(JSON_VALUE(additional_data, '$.campaign_key_2')), ', ') AS signal_campaigns
+  FROM ${EXPERIENCE_DETAIL_EBCG_TABLE}
+  WHERE JSON_VALUE(custom_experience_fields, '$.account_id') IS NOT NULL
+    AND JSON_VALUE(custom_experience_fields, '$.account_id') <> ''
+    AND JSON_VALUE(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
     ${sigCampaignClause}
   GROUP BY account_id
 ),
@@ -207,7 +211,6 @@ email_engagements AS (
   WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
     AND JSON_EXTRACT_SCALAR(additional_data, '$.Domain') IS NOT NULL
     AND TRIM(JSON_EXTRACT_SCALAR(additional_data, '$.Domain')) != ''
-    ${emailCampaignClause}
     ${emailDateClause}
   GROUP BY email_domain
 ),

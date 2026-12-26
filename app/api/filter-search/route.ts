@@ -5,6 +5,7 @@ import {
   ACCOUNT_FIRMOGRAPHIC_TABLE,
   CAMPAIGN_RESOURCES_SCOPED_TABLE,
   CLIENT_ADVERTISER,
+  DASHBOARD_CAMPAIGN_TABLE,
   EMAIL_EVENT_DATIA_TABLE,
   EMAIL_EVENT_KEY_PATTERN,
   EXPERIENCE_DETAIL_TABLE,
@@ -130,7 +131,33 @@ export async function GET(req: NextRequest) {
     return cachedJson({ values });
   }
 
-  // ad_performance lookups (RAS-specific table, no scoping needed).
+  // Asset # dropdown — ported off legacy prod_cbl_rightatschool_2025_ad_performance
+  // onto ECDI (Terry 2026-12-26). Mirrors q205-data's production ad_set_id
+  // join: pull every ad_set.resource_id on the K12.GEN campaign resources
+  // and SELECT DISTINCT asset_code from dashboard_campaign rows on those
+  // ad_set_ids. Only surfaces assets that actually had ad delivery, which
+  // is what the filter should narrow by.
+  if (field === "asset_code") {
+    const qClause = safeQ
+      ? ` AND LOWER(CAST(dc.asset_code AS STRING)) LIKE LOWER('%${safeQ}%')`
+      : "";
+    const sql = `WITH phase_ad_set_ids AS (
+      SELECT ads.resource_id AS id
+      FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE},
+           UNNEST(ad_set) ads
+      WHERE campaign_resource_id LIKE '11564.K12.GEN-%'
+    )
+    SELECT DISTINCT LOWER(CAST(dc.asset_code AS STRING)) AS asset_code
+    FROM ${DASHBOARD_CAMPAIGN_TABLE} dc
+    JOIN phase_ad_set_ids p ON dc.ad_set_id = p.id
+    WHERE dc.asset_code IS NOT NULL${qClause}
+    ORDER BY asset_code
+    LIMIT 200`;
+    return cachedJson({ values: await runNative(sql) });
+  }
+
+  // Remaining ad_performance lookups (content_name → asset_name — legacy
+  // table only, no ECDI equivalent carries the human-readable asset title).
   if (field in AD_PERF_FIELDS) {
     const col = AD_PERF_FIELDS[field];
     const where = safeQ

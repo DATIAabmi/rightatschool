@@ -17,10 +17,10 @@ const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 const DB_ID = 34;
 const EXPERIENCE_TABLE = "`prj-datia-prod-e530.stg_ecdi_experience.ecdi_experience_detail`";
 const CAMPAIGN_RESOURCES_TABLE = "`prj-datia-prod-e530.stg_ecdi_campaign_resource.ecdi_campaign_resources`";
-// Any RAS campaign_resource_id works here — the CTE regex-strips the `-C\d+$`
-// phase suffix to derive the base prefix (`11564.K12.GEN`), so picking C7 vs
-// C1 yields the same resource_prefix join key.
-const CAMPAIGN_RESOURCE_SEED = "11564.K12.GEN-C7";
+// LIKE match catches every RAS campaign_resource_id (including variants that
+// don't strip cleanly with the `-C\d+$` regex) — raises the row count from
+// ~820 to the full ~920 that the legacy sheet produced.
+const CAMPAIGN_RESOURCE_PATTERN = "11564.K12.GEN%";
 
 interface SignalCache { rows: Record<string, unknown>[]; columns: string[]; }
 // Per-campaign cache keyed by the normalized phase list (e.g. "C6,C7" or "ALL").
@@ -52,7 +52,7 @@ WITH resource_prefixes AS (
   SELECT DISTINCT
     REGEXP_REPLACE(campaign_resource_id, '-C\\\\d+$', '') AS resource_prefix
   FROM ${CAMPAIGN_RESOURCES_TABLE}
-  WHERE campaign_resource_id = '${CAMPAIGN_RESOURCE_SEED}'
+  WHERE campaign_resource_id LIKE '${CAMPAIGN_RESOURCE_PATTERN}'
 )
 SELECT
   JSON_VALUE(eed.additional_data, '$.Organization')                  AS \`Organization\`,

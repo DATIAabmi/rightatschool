@@ -24,7 +24,7 @@ export async function GET() {
       fetch(`${base}/api/content-data?campaign=${DEFAULT}`,  { cache: "no-store" }),
       fetch(`${base}/api/q168-data?campaign=${DEFAULT}`,     { cache: "no-store" }),
       fetch(`${base}/api/q169-data?campaign=${DEFAULT}`,     { cache: "no-store" }),
-      fetch(`${base}/api/ai-signals-data`,                   { cache: "no-store" }),
+      fetch(`${base}/api/ai-signals-data?campaign=${DEFAULT}`, { cache: "no-store" }),
     ]);
     const names = ["funnel","q363","q405","q425","leads","q174","q181","q180","content","q168","q169","ai-signals"];
     return NextResponse.json(Object.fromEntries(names.map((n, i) => [n, { ok: results[i].ok }])));

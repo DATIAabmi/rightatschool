@@ -207,7 +207,14 @@ function AIOpportunityFeedContent() {
 
   useEffect(() => {
     setLoading(true);
-    fetch("/api/ai-signals-data?v=2")
+    const params = new URLSearchParams({ v: "3" });
+    if (campaign.length) {
+      // Pass bare phase codes (C7) — the route tolerates the full labels
+      // too, but server-side scoping is cheaper when we send the stripped
+      // form, matching how q405 normalizes signals at page.tsx:297.
+      params.set("campaign", campaign.map((c) => c.split(":")[0].trim()).join(","));
+    }
+    fetch(`/api/ai-signals-data?${params.toString()}`)
       .then((r) => r.json())
       .then((d: { rows?: Signal[]; columns?: string[]; error?: string }) => {
         if (d.error) throw new Error(d.error);
@@ -215,7 +222,7 @@ function AIOpportunityFeedContent() {
         setLoading(false);
       })
       .catch((e: Error) => { setError(e.message ?? "Failed to load"); setLoading(false); });
-  }, []);
+  }, [campaign]);
 
   const keywordsOptions = [...new Set(rows.flatMap((r) => String(r["Keywords"] ?? "").split(",").map((k) => k.trim())).filter(Boolean))].sort();
   // Signals can carry multiple categories joined by comma. The column

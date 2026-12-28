@@ -6,47 +6,112 @@ export const maxDuration = 60;
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 
-// BigQuery via Metabase native driver (DB 34), reading the Right at School raw
-// signals sheet directly. This is the ECDI source-of-truth sheet and carries
-// Articles, Bids/RFPs, AND school board minutes (source='Minutes'). The older
-// implementation queried the shared `ai_signals` analytics table (DB 67 / table
-// 390) filtered to Client 11564, which never carried the Minutes-tagged rows —
-// that's why the Account Intel tab was missing SBMs.
+// Ported 2026-12-28 off the raw Google Sheet
+// (`raw_google_sheet.raw_ebcg_right_at_schools_2025`) onto the shared ECDI
+// stack. Signals now come from `stg_ecdi_experience.ecdi_experience_detail`
+// filtered to `SOURCE = 'EBCG'`, scoped to the RAS campaign_resource_id
+// prefix (`11564.K12.GEN`) via the same CTE pattern Terry uses in Metabase.
+// Per-signal fields live inside `custom_experience_fields` and `additional_data`
+// JSON blobs — the SELECT below extracts them with the exact display names
+// the /ai-opportunity-feed page keys off (page.tsx:220-306).
 const DB_ID = 34;
-const SIGNALS_TABLE = "`prj-datia-prod-e530.raw_google_sheet.raw_ebcg_right_at_schools_2025`";
+const EXPERIENCE_TABLE = "`prj-datia-prod-e530.stg_ecdi_experience.ecdi_experience_detail`";
+const CAMPAIGN_RESOURCES_TABLE = "`prj-datia-prod-e530.stg_ecdi_campaign_resource.ecdi_campaign_resources`";
+// Any RAS campaign_resource_id works here — the CTE regex-strips the `-C\d+$`
+// phase suffix to derive the base prefix (`11564.K12.GEN`), so picking C7 vs
+// C1 yields the same resource_prefix join key.
+const CAMPAIGN_RESOURCE_SEED = "11564.K12.GEN-C7";
 
 interface SignalCache { rows: Record<string, unknown>[]; columns: string[]; }
-let memCache: SignalCache | null = null;
-let memCacheAt = 0;
+// Per-campaign cache keyed by the normalized phase list (e.g. "C6,C7" or "ALL").
+const memCache = new Map<string, { data: SignalCache; ts: number }>();
 const CACHE_TTL_MS = 30 * 60 * 1000;
 // Bump when the SQL template changes so warm-lambda caches drop stale rows.
-const CACHE_VERSION = "ais-v2-raw-sheet";
+const CACHE_VERSION = "ais-v3-ecdi-ebcg";
 
-// The AI Opportunity Feed page keys off these display names verbatim, so the
-// aliases below MUST match (page.tsx:140-150 and the CSV columns at 280-281).
-const SQL = `
+function parsePhases(raw: string | null): string[] {
+  // Accept either bare phase codes ("C7") or the full labels the Campaign
+  // chip emits ("C7: July 2026 - December 2026"). Split on ":" and upper-case
+  // to match how `/ai-opportunity-feed` normalizes in page.tsx:297.
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((s) => s.split(":")[0].trim().toUpperCase())
+    .filter(Boolean);
+}
+
+function buildSql(phases: string[]): string {
+  const phaseClause = phases.length
+    ? `AND UPPER(JSON_VALUE(eed.additional_data, '$.campaign_key_2')) IN (${phases
+        .map((p) => `'${p.replace(/'/g, "")}'`)
+        .join(", ")})`
+    : "";
+
+  return `
+WITH resource_prefixes AS (
+  SELECT DISTINCT
+    REGEXP_REPLACE(campaign_resource_id, '-C\\\\d+$', '') AS resource_prefix
+  FROM ${CAMPAIGN_RESOURCES_TABLE}
+  WHERE campaign_resource_id = '${CAMPAIGN_RESOURCE_SEED}'
+)
 SELECT
-  organization    AS \`Organization\`,
-  domain          AS \`Domain\`,
-  state           AS \`State\`,
-  campaign        AS \`Campaign #\`,
-  keywords        AS \`Keywords\`,
-  category        AS \`Category\`,
-  date            AS \`Date\`,
-  source          AS \`Source\`,
-  source_link     AS \`Source Link\`,
-  signal_analysis AS \`Signal Analysis\`,
-  source_text     AS \`Source Text\`,
-  SAFE_CAST(strength AS INT64) AS \`Strength\`,
-  CAST(NULL AS STRING) AS \`Market\`
-FROM ${SIGNALS_TABLE}
-WHERE organization IS NOT NULL AND TRIM(organization) != ''
-ORDER BY SAFE_CAST(strength AS INT64) DESC NULLS LAST, date DESC`;
-
-// Fallback without source_text, for the case where some older RAS sheet
-// version doesn't have that column — the tab still populates, just without
-// the Source Text field.
-const SQL_FALLBACK = SQL.replace(/\s*source_text\s+AS\s+`Source Text`,\n/, "\n");
+  JSON_VALUE(eed.additional_data, '$.Organization')                  AS \`Organization\`,
+  COALESCE(
+    JSON_VALUE(eed.custom_experience_fields, '$.Domain'),
+    JSON_VALUE(eed.additional_data, '$.Domain')
+  )                                                                  AS \`Domain\`,
+  JSON_VALUE(eed.additional_data, '$.State')                         AS \`State\`,
+  UPPER(JSON_VALUE(eed.additional_data, '$.campaign_key_2'))         AS \`Campaign #\`,
+  COALESCE(
+    JSON_VALUE(eed.additional_data, '$.Keywords'),
+    JSON_VALUE(eed.additional_data, '$.keywords'),
+    JSON_VALUE(eed.custom_experience_fields, '$.Keywords')
+  )                                                                  AS \`Keywords\`,
+  COALESCE(
+    JSON_VALUE(eed.additional_data, '$.Category'),
+    JSON_VALUE(eed.additional_data, '$.category'),
+    JSON_VALUE(eed.custom_experience_fields, '$.Category')
+  )                                                                  AS \`Category\`,
+  COALESCE(
+    SAFE.PARSE_DATE(
+      '%Y-%m-%d',
+      SUBSTR(CAST(JSON_VALUE(eed.custom_experience_fields, '$.custom_date') AS STRING), 1, 10)
+    ),
+    DATE(eed.last_modified_date)
+  )                                                                  AS \`Date\`,
+  eed.SOURCE                                                         AS \`Source\`,
+  COALESCE(
+    JSON_VALUE(eed.additional_data, '$.Source_Link'),
+    JSON_VALUE(eed.additional_data, '$.source_link'),
+    JSON_VALUE(eed.additional_data, '$.Link'),
+    JSON_VALUE(eed.additional_data, '$.URL'),
+    JSON_VALUE(eed.custom_experience_fields, '$.Source_Link')
+  )                                                                  AS \`Source Link\`,
+  COALESCE(
+    JSON_VALUE(eed.additional_data, '$.Signal_Analysis'),
+    JSON_VALUE(eed.additional_data, '$.signal_analysis'),
+    JSON_VALUE(eed.additional_data, '$.Analysis'),
+    JSON_VALUE(eed.custom_experience_fields, '$.Signal_Analysis')
+  )                                                                  AS \`Signal Analysis\`,
+  COALESCE(
+    JSON_VALUE(eed.additional_data, '$.Source_Text'),
+    JSON_VALUE(eed.additional_data, '$.source_text'),
+    JSON_VALUE(eed.additional_data, '$.Excerpt'),
+    JSON_VALUE(eed.custom_experience_fields, '$.Source_Text')
+  )                                                                  AS \`Source Text\`,
+  SAFE_CAST(COALESCE(
+    JSON_VALUE(eed.additional_data, '$.Strength'),
+    JSON_VALUE(eed.additional_data, '$.strength'),
+    JSON_VALUE(eed.additional_data, '$.Score')
+  ) AS INT64)                                                        AS \`Strength\`,
+  CAST(NULL AS STRING)                                               AS \`Market\`
+FROM ${EXPERIENCE_TABLE} AS eed
+INNER JOIN resource_prefixes AS rp
+  ON eed.experience_type LIKE CONCAT('%', rp.resource_prefix, '%')
+WHERE eed.SOURCE = 'EBCG'
+  ${phaseClause}
+ORDER BY \`Strength\` DESC NULLS LAST, \`Date\` DESC`;
+}
 
 async function runQuery(sql: string): Promise<SignalCache> {
   const res = await fetch(`${METABASE_URL}/api/dataset`, {
@@ -79,29 +144,24 @@ async function runQuery(sql: string): Promise<SignalCache> {
   return { rows, columns: cols };
 }
 
-async function fetchSignals(): Promise<SignalCache> {
-  if (memCache && Date.now() - memCacheAt < CACHE_TTL_MS) return memCache;
+async function fetchSignals(phases: string[]): Promise<SignalCache> {
+  const key = phases.length ? phases.join(",") : "ALL";
+  const hit = memCache.get(key);
+  if (hit && Date.now() - hit.ts < CACHE_TTL_MS) return hit.data;
 
-  let result: SignalCache;
-  try {
-    result = await runQuery(SQL);
-  } catch {
-    result = await runQuery(SQL_FALLBACK);
-  }
-
-  memCache = result;
-  memCacheAt = Date.now();
-  return memCache;
+  const data = await runQuery(buildSql(phases));
+  memCache.set(key, { data, ts: Date.now() });
+  return data;
 }
 
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
     if (url.searchParams.get("nocache") === "1") {
-      memCache = null;
-      memCacheAt = 0;
+      memCache.clear();
     }
-    const { rows, columns } = await fetchSignals();
+    const phases = parsePhases(url.searchParams.get("campaign"));
+    const { rows, columns } = await fetchSignals(phases);
     return cachedJson({ rows, columns, cacheVersion: CACHE_VERSION });
   } catch (err) {
     return NextResponse.json({ error: String(err), rows: [], columns: [] }, { status: 500 });

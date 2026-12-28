@@ -56,48 +56,34 @@ WITH resource_prefixes AS (
 )
 SELECT
   JSON_VALUE(eed.additional_data, '$.Organization')                  AS \`Organization\`,
-  COALESCE(
-    JSON_VALUE(eed.custom_experience_fields, '$.Domain'),
-    JSON_VALUE(eed.additional_data, '$.Domain')
-  )                                                                  AS \`Domain\`,
+  JSON_VALUE(eed.additional_data, '$.Domain')                        AS \`Domain\`,
   JSON_VALUE(eed.additional_data, '$.State')                         AS \`State\`,
   UPPER(JSON_VALUE(eed.additional_data, '$.campaign_key_2'))         AS \`Campaign #\`,
   COALESCE(
     JSON_VALUE(eed.additional_data, '$.Keywords'),
-    JSON_VALUE(eed.additional_data, '$.keywords'),
-    JSON_VALUE(eed.custom_experience_fields, '$.Keywords')
+    JSON_VALUE(eed.additional_data, '$.keywords')
   )                                                                  AS \`Keywords\`,
   COALESCE(
     JSON_VALUE(eed.additional_data, '$.Category'),
-    JSON_VALUE(eed.additional_data, '$.category'),
-    JSON_VALUE(eed.custom_experience_fields, '$.Category')
+    JSON_VALUE(eed.additional_data, '$.category')
   )                                                                  AS \`Category\`,
-  COALESCE(
-    SAFE.PARSE_DATE(
-      '%Y-%m-%d',
-      SUBSTR(CAST(JSON_VALUE(eed.custom_experience_fields, '$.custom_date') AS STRING), 1, 10)
-    ),
-    DATE(eed.last_modified_date)
-  )                                                                  AS \`Date\`,
+  DATE(eed.last_modified_date)                                       AS \`Date\`,
   eed.SOURCE                                                         AS \`Source\`,
   COALESCE(
     JSON_VALUE(eed.additional_data, '$.Source_Link'),
     JSON_VALUE(eed.additional_data, '$.source_link'),
     JSON_VALUE(eed.additional_data, '$.Link'),
-    JSON_VALUE(eed.additional_data, '$.URL'),
-    JSON_VALUE(eed.custom_experience_fields, '$.Source_Link')
+    JSON_VALUE(eed.additional_data, '$.URL')
   )                                                                  AS \`Source Link\`,
   COALESCE(
     JSON_VALUE(eed.additional_data, '$.Signal_Analysis'),
     JSON_VALUE(eed.additional_data, '$.signal_analysis'),
-    JSON_VALUE(eed.additional_data, '$.Analysis'),
-    JSON_VALUE(eed.custom_experience_fields, '$.Signal_Analysis')
+    JSON_VALUE(eed.additional_data, '$.Analysis')
   )                                                                  AS \`Signal Analysis\`,
   COALESCE(
     JSON_VALUE(eed.additional_data, '$.Source_Text'),
     JSON_VALUE(eed.additional_data, '$.source_text'),
-    JSON_VALUE(eed.additional_data, '$.Excerpt'),
-    JSON_VALUE(eed.custom_experience_fields, '$.Source_Text')
+    JSON_VALUE(eed.additional_data, '$.Excerpt')
   )                                                                  AS \`Source Text\`,
   SAFE_CAST(COALESCE(
     JSON_VALUE(eed.additional_data, '$.Strength'),

@@ -55,41 +55,21 @@ WITH resource_prefixes AS (
   WHERE campaign_resource_id LIKE '${CAMPAIGN_RESOURCE_PATTERN}'
 )
 SELECT
-  JSON_VALUE(eed.additional_data, '$.Organization')                  AS \`Organization\`,
-  JSON_VALUE(eed.additional_data, '$.Domain')                        AS \`Domain\`,
-  JSON_VALUE(eed.additional_data, '$.State')                         AS \`State\`,
+  eed.custom_ORGANIZATION                                            AS \`Organization\`,
+  eed.custom_Domain                                                  AS \`Domain\`,
+  eed.custom_State                                                   AS \`State\`,
   UPPER(JSON_VALUE(eed.additional_data, '$.campaign_key_2'))         AS \`Campaign #\`,
+  eed.custom_keywords                                                AS \`Keywords\`,
+  eed.custom_category                                                AS \`Category\`,
   COALESCE(
-    JSON_VALUE(eed.additional_data, '$.Keywords'),
-    JSON_VALUE(eed.additional_data, '$.keywords')
-  )                                                                  AS \`Keywords\`,
-  COALESCE(
-    JSON_VALUE(eed.additional_data, '$.Category'),
-    JSON_VALUE(eed.additional_data, '$.category')
-  )                                                                  AS \`Category\`,
-  DATE(eed.last_modified_date)                                       AS \`Date\`,
+    SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(eed.custom_date, 1, 10)),
+    DATE(eed.last_modified_date)
+  )                                                                  AS \`Date\`,
   eed.SOURCE                                                         AS \`Source\`,
-  COALESCE(
-    JSON_VALUE(eed.additional_data, '$.Source_Link'),
-    JSON_VALUE(eed.additional_data, '$.source_link'),
-    JSON_VALUE(eed.additional_data, '$.Link'),
-    JSON_VALUE(eed.additional_data, '$.URL')
-  )                                                                  AS \`Source Link\`,
-  COALESCE(
-    JSON_VALUE(eed.additional_data, '$.Signal_Analysis'),
-    JSON_VALUE(eed.additional_data, '$.signal_analysis'),
-    JSON_VALUE(eed.additional_data, '$.Analysis')
-  )                                                                  AS \`Signal Analysis\`,
-  COALESCE(
-    JSON_VALUE(eed.additional_data, '$.Source_Text'),
-    JSON_VALUE(eed.additional_data, '$.source_text'),
-    JSON_VALUE(eed.additional_data, '$.Excerpt')
-  )                                                                  AS \`Source Text\`,
-  SAFE_CAST(COALESCE(
-    JSON_VALUE(eed.additional_data, '$.Strength'),
-    JSON_VALUE(eed.additional_data, '$.strength'),
-    JSON_VALUE(eed.additional_data, '$.Score')
-  ) AS INT64)                                                        AS \`Strength\`,
+  eed.experience_url                                                 AS \`Source Link\`,
+  eed.custom_signal_analysis                                         AS \`Signal Analysis\`,
+  eed.experience_name                                                AS \`Source Text\`,
+  SAFE_CAST(eed.custom_strength AS INT64)                            AS \`Strength\`,
   CAST(NULL AS STRING)                                               AS \`Market\`
 FROM ${EXPERIENCE_TABLE} AS eed
 INNER JOIN resource_prefixes AS rp

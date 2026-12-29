@@ -420,32 +420,32 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
               Each card: left date/category panel + right field table. Pulled
               from the signals sheet (articles, bids/RFPs, SBM minutes). */}
           {data.signals.length > 0 && (
-            <div style={{ display: "grid", gap: 12 }}>
+            <div>
               <button
                 type="button"
                 onClick={() => setIntelOpen((v) => !v)}
-                style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "var(--f-body)", fontSize: 12, fontWeight: 700, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}
+                style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", padding: "0 0 12px", cursor: "pointer", fontFamily: "var(--f-body)", fontSize: 12, fontWeight: 700, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}
                 aria-expanded={intelOpen}
               >
                 <span>Account Intelligence</span>
                 <ChevronDown size={16} style={{ transform: intelOpen ? "rotate(0)" : "rotate(-90deg)", transition: "transform .15s ease" }} />
               </button>
               {intelOpen && data.signals.map((s, i) => (
-                <div key={i} style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, display: "grid", gridTemplateColumns: "190px minmax(0,1fr)", overflow: "hidden" }}>
-                  {/* Left panel: date + category */}
-                  <div style={{ background: "var(--sunk)", padding: "18px 16px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, borderRight: "1px solid var(--line)" }}>
+                <div key={i} style={{ display: "grid", gridTemplateColumns: "180px minmax(0,1fr)", gap: 24, padding: "16px 0", borderBottom: i === data.signals.length - 1 ? "none" : "1px solid var(--line)", alignItems: "start" }}>
+                  {/* Left panel: date + category — self-contained rounded pale-blue box */}
+                  <div style={{ background: "var(--accent-soft)", padding: "22px 16px", borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14 }}>
                     {s.Date && (
                       <div style={{ fontFamily: "var(--f-display)", fontSize: 18, fontWeight: 700, color: "var(--ink)" }}>{fmtDate(s.Date)}</div>
                     )}
                     {s.Category && (
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
                         <div style={{ fontSize: 11, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--muted)", fontFamily: "var(--f-body)", fontWeight: 600 }}>Category</div>
-                        <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 13, fontFamily: "var(--f-body)" }}>{s.Category}</span>
+                        <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 14, fontFamily: "var(--f-body)" }}>{s.Category}</span>
                       </div>
                     )}
                   </div>
-                  {/* Right panel: labeled fields */}
-                  <div style={{ padding: "16px 20px", display: "grid", gap: 10, minWidth: 0, fontFamily: "var(--f-body)", fontSize: 13.5, lineHeight: 1.5 }}>
+                  {/* Right panel: labeled fields, no border/bg */}
+                  <div style={{ padding: "4px 0", display: "grid", gap: 10, minWidth: 0, fontFamily: "var(--f-body)", fontSize: 13.5, lineHeight: 1.5 }}>
                     {s.Keywords && (
                       <div style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: 10, alignItems: "baseline" }}>
                         <strong style={{ color: "var(--muted)", fontWeight: 700 }}>Keywords:</strong>
@@ -594,7 +594,7 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                       </span>
                       <span style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
                         <span style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.Topic}</span>
-                        <span style={{ flex: 1, borderBottom: "1px dotted var(--low)", transform: "translateY(-3px)" }} />
+                        <span style={{ flex: 1, borderBottom: "2px dotted var(--muted)", transform: "translateY(-3px)", opacity: 0.55 }} />
                       </span>
                       <span style={{ fontSize: 15, fontWeight: 800, color: "var(--ink)", fontVariantNumeric: "tabular-nums" }}>{t.Score}</span>
                     </div>

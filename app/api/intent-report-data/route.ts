@@ -42,7 +42,7 @@ const DB_ID        = 34;
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const CACHE_VERSION = "ri-ecdi-v4-persona-2026-12-28";
+const CACHE_VERSION = "ri-ecdi-v5-persona-engagements-2026-12-29";
 
 interface DistrictRow {
   District: string;
@@ -96,6 +96,13 @@ async function fetchData(
   const personaLeadsClause = jobFn
     ? `AND INITCAP((SELECT d.value FROM UNNEST(la.lead_demog) d WHERE d.key = 'title' LIMIT 1)) = ${sqlStr(jobFn)}`
     : "";
+  // Same persona filter but against email_event_datia's $.Job_Title.
+  // Matches the events CTE in q168-data (Persona Insights), so
+  // persona_engagements.persona_email_opens == q168's Engagements for
+  // the clicked row.
+  const personaEventClause = jobFn
+    ? `AND INITCAP(NULLIF(TRIM(JSON_EXTRACT_SCALAR(additional_data,'$.Job_Title')), '')) = ${sqlStr(jobFn)}`
+    : "";
 
   // Per-source campaign scope clauses — the same pattern q405 uses.
   const laDateClause = hasDate
@@ -114,6 +121,18 @@ async function fetchData(
   // happens on leads / signals / bombora.
   const emailDateClause = hasDate
     ? `AND DATE(event_dt_tm) BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+    : "";
+  // Phase scope for persona_engagements only. The base email_engagements
+  // CTE stays campaign_io-wide so district totals match EUD, but when a
+  // Persona Insights deep-link lands here we must also narrow to the
+  // selected phase — q168-data does, and 5 Principal events on C7 lose
+  // their meaning if we silently sum them with C6's.
+  const emailPhaseClause = codesUpper.length
+    ? `AND UPPER(COALESCE(
+         JSON_EXTRACT_SCALAR(additional_data,'$.Campaign'),
+         JSON_EXTRACT_SCALAR(additional_data,'$.campaign_key_2'),
+         ''
+       )) IN (${codesUpper.map(sqlStr).join(",")})`
     : "";
   const bomboraCampaignClause = codesUpper.length
     ? `AND UPPER(campaign_key_2) IN (${codesUpper.map(sqlStr).join(",")})`
@@ -190,6 +209,23 @@ persona_leads AS (
     ${laDateClause}
     ${laCampaignClause}
     ${personaLeadsClause}
+    ${jobFn ? "" : "AND FALSE"}
+  GROUP BY email_domain
+),
+persona_engagements AS (
+  SELECT
+    LOWER(JSON_EXTRACT_SCALAR(additional_data, '$.Domain')) AS email_domain,
+    COUNT(*)                                                 AS persona_email_opens,
+    COUNT(DISTINCT JSON_EXTRACT_SCALAR(additional_data, '$.Email_Address'))
+      + COUNTIF(JSON_EXTRACT_SCALAR(additional_data, '$.Email_Address') IS NULL)
+                                                             AS persona_engaged_emails
+  FROM ${EMAIL_EVENT_DATIA_TABLE}
+  WHERE JSON_EXTRACT_SCALAR(additional_data, '$.campaign_key_1') LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    AND JSON_EXTRACT_SCALAR(additional_data, '$.Domain') IS NOT NULL
+    AND TRIM(JSON_EXTRACT_SCALAR(additional_data, '$.Domain')) != ''
+    ${emailDateClause}
+    ${emailPhaseClause}
+    ${personaEventClause}
     ${jobFn ? "" : "AND FALSE"}
   GROUP BY email_domain
 ),
@@ -310,11 +346,18 @@ raw_rows AS (
     )                                                                   AS Campaign,
     IF(sd.email_domain IS NOT NULL, 'Y', 'N')                           AS Intel,
     IF(ba.email_domain IS NOT NULL, 'Y', 'N')                           AS TopicInsights,
-    COALESCE(ee.email_opens, 0)                                         AS Engagements,
-    GREATEST(
-      COALESCE(ee.engaged_emails, 0),
-      IF(COALESCE(ee.email_opens, 0) > 0, 1, 0)
-    )                                                                   AS EngagedUsers,
+    ${jobFn
+      ? "COALESCE(pe.persona_email_opens, 0)"
+      : "COALESCE(ee.email_opens, 0)"}                                          AS Engagements,
+    ${jobFn
+      ? `GREATEST(
+           COALESCE(pe.persona_engaged_emails, 0),
+           IF(COALESCE(pe.persona_email_opens, 0) > 0, 1, 0)
+         )`
+      : `GREATEST(
+           COALESCE(ee.engaged_emails, 0),
+           IF(COALESCE(ee.email_opens, 0) > 0, 1, 0)
+         )`}                                                                    AS EngagedUsers,
     ${jobFn
       ? "COALESCE(pl.persona_lead_count, 0)"
       : "COALESCE(al.lead_count, 0)"}                                           AS Leads,
@@ -342,6 +385,7 @@ raw_rows AS (
   LEFT JOIN email_engagements  ee   ON ee.email_domain   = ad.email_domain
   LEFT JOIN bombora_accounts   ba   ON ba.email_domain   = ad.email_domain
   LEFT JOIN persona_leads      pl   ON pl.email_domain   = ad.email_domain
+  LEFT JOIN persona_engagements pe  ON pe.email_domain   = ad.email_domain
 ),
 main_rows AS (
   SELECT

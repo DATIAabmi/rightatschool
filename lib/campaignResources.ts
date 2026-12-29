@@ -91,30 +91,34 @@ export async function fetchCampaignResources(identifier?: string): Promise<Campa
 
   // Per Terry's 2026-12-29 spec: goals live on ecdi_campaign_resources
   // keyed by campaign_resource_id (e.g. '11564.K12.GEN-C7'), not on the
-  // _master view. The scoped table carries dates too, so we don't need
-  // the master anymore. GROUP BY campaign_resource_id guards against the
-  // table ever carrying multiple ad_set rows per phase.
+  // _master view. Filter by the campaign_io column (not a LIKE on
+  // campaign_resource_id) so identifiers with their own hyphens
+  // ('12938.K12.SPED-TEACHER-STAFFING') scope cleanly without catching
+  // sibling IOs that share a prefix. GROUP BY campaign_phase guards
+  // against duplicate ad_set rows per phase.
   const sql = `
     SELECT
-      campaign_resource_id,
-      REGEXP_EXTRACT(campaign_resource_id, r'-([A-Za-z0-9]+)$') AS campaign_phase,
+      campaign_phase,
       MIN(DATE(campaign_start_date)) AS campaign_start_date,
       MAX(DATE(campaign_end_date))   AS campaign_end_date,
       MAX(SAFE_CAST(impression_goal AS INT64)) AS impression_goal,
       MAX(SAFE_CAST(lead_goal AS INT64))       AS lead_goal
     FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
-    WHERE campaign_resource_id LIKE ${sqlStr(`${id}-%`)}
-    GROUP BY campaign_resource_id
+    WHERE campaign_io = ${sqlStr(id)}
+    GROUP BY campaign_phase
     ORDER BY MIN(DATE(campaign_start_date)) DESC
   `;
   const rows = await runSQL(sql);
   if (rows.length === 0) return FALLBACK_CAMPAIGNS;
 
+  // Column order matches the SELECT above:
+  //   0 campaign_phase | 1 campaign_start_date | 2 campaign_end_date
+  //   3 impression_goal | 4 lead_goal
   const parsed: CampaignInfo[] = rows
     .map((r): CampaignInfo | null => {
-      const phase = String(r[1] ?? "").trim().toUpperCase();
-      const start = normalizeIsoDate(r[2]);
-      const end   = normalizeIsoDate(r[3]);
+      const phase = String(r[0] ?? "").trim().toUpperCase();
+      const start = normalizeIsoDate(r[1]);
+      const end   = normalizeIsoDate(r[2]);
       if (!phase || !start || !end) return null;
       return {
         phase,
@@ -124,8 +128,8 @@ export async function fetchCampaignResources(identifier?: string): Promise<Campa
         // naming conventions aren't algorithmically regular). Only fall
         // through to buildLabel for phases that haven't been named yet.
         label: CANONICAL_PHASE_LABELS[phase] ?? buildLabel(phase, start, end),
-        impressionGoal: Number(r[4] ?? 0) || 0,
-        leadGoal:       Number(r[5] ?? 0) || 0,
+        impressionGoal: Number(r[3] ?? 0) || 0,
+        leadGoal:       Number(r[4] ?? 0) || 0,
       };
     })
     .filter((c): c is CampaignInfo => c !== null);

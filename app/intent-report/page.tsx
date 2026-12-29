@@ -622,6 +622,150 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+// ─── Top-level Leads panel ────────────────────────────────────────────────────
+// Flat list of every lead across the current Intent Report filter. Reuses
+// `/api/q174-data` (the Leads Insights tab's endpoint) so the shape stays in
+// one place. Collapsed by default to avoid dominating the page; expand from
+// the dark navy header bar.
+
+interface TopLeadRow {
+  Organization: string;
+  Domain: string;
+  State: string;
+  Campaign: string;
+  Date: string;
+  First: string;
+  Last: string;
+  Title: string;
+  Email: string;
+  Phone: string;
+  Segment: string;
+  Asset: string;
+}
+
+function TopLeadsPanel({
+  campaigns, states, dateStart, dateEnd, jobFunction,
+}: {
+  campaigns: string[];
+  states: string[];
+  dateStart: string;
+  dateEnd: string;
+  jobFunction: string;
+}) {
+  const [rows, setRows] = useState<TopLeadRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    const params = new URLSearchParams();
+    if (campaigns.length) params.set("campaign", campaigns.join(","));
+    if (states.length)    params.set("state",    states.join(","));
+    if (dateStart)        params.set("dateStart", dateStart);
+    if (dateEnd)          params.set("dateEnd",   dateEnd);
+    if (jobFunction)      params.append("jobFunction", jobFunction);
+    fetch(`/api/q174-data?${params}`)
+      .then((r) => r.json())
+      .then((j) => {
+        if (cancelled) return;
+        if (j.error) { setError(String(j.error)); setRows([]); return; }
+        const next: TopLeadRow[] = (j.rows ?? []).map((r: unknown[]) => ({
+          Organization: String(r[0] ?? ""),
+          Domain:       String(r[1] ?? ""),
+          State:        String(r[2] ?? ""),
+          Campaign:     String(r[3] ?? ""),
+          Date:         String(r[4] ?? ""),
+          First:        String(r[5] ?? ""),
+          Last:         String(r[6] ?? ""),
+          Title:        String(r[7] ?? ""),
+          Email:        String(r[8] ?? ""),
+          Phone:        String(r[9] ?? ""),
+          Segment:      String(r[10] ?? ""),
+          Asset:        String(r[11] ?? ""),
+        }));
+        setRows(next);
+      })
+      .catch((e) => { if (!cancelled) { setError(String(e)); setRows([]); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [campaigns, states, dateStart, dateEnd, jobFunction]);
+
+  return (
+    <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden", marginBottom: 20 }}>
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }}
+        style={{ background: "var(--ink)", color: "var(--surface)", padding: "12px 18px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, cursor: "pointer", userSelect: "none" }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10, fontFamily: "var(--f-body)" }}>
+          <ChevronDown size={16} style={{ transform: open ? "rotate(0)" : "rotate(-90deg)", transition: "transform .15s ease" }} />
+          <span style={{ fontSize: 12.5, letterSpacing: ".1em", textTransform: "uppercase", fontWeight: 700 }}>Leads Insights</span>
+          <span style={{ fontSize: 12, opacity: 0.75 }}>
+            {loading ? "loading…" : `${fmt(rows.length)} record${rows.length === 1 ? "" : "s"}`}
+          </span>
+        </div>
+        {rows.length > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const cols = ["Date", "District", "State", "First Name", "Last Name", "Title", "Email Address", "Campaign", "Segment", "Asset"]
+                .map((k) => ({ display_name: k, base_type: "type/Text" }));
+              const csvRows = rows.map((l) => [l.Date, l.Organization, l.State, l.First, l.Last, l.Title, l.Email, l.Campaign, l.Segment, l.Asset]);
+              exportToCsv("Intent-Report-Leads", cols as never, csvRows as never);
+            }}
+            style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: "var(--surface)", cursor: "pointer", fontSize: 12.5, fontFamily: "var(--f-body)", fontWeight: 600, padding: 0 }}
+          >
+            <Download size={13} /> Export
+          </button>
+        )}
+      </div>
+      {open && (
+        <>
+          {error && <div style={{ padding: "12px 18px", color: "var(--hot)", fontSize: 13 }}>Error: {error}</div>}
+          {!error && rows.length === 0 && !loading && (
+            <div style={{ padding: "14px 18px", color: "var(--muted)", fontSize: 13 }}>No leads match the current filter.</div>
+          )}
+          {rows.length > 0 && (
+            <div style={{ overflowX: "auto", maxHeight: 420, overflowY: "auto" }}>
+              <table style={{ width: "100%", minWidth: 1100, borderCollapse: "collapse", fontSize: 13, fontFamily: "var(--f-body)" }}>
+                <thead style={{ position: "sticky", top: 0 }}>
+                  <tr>
+                    {["Date", "District", "State", "First Name", "Last Name", "Title", "Email Address", "Campaign", "Segment", "Asset"].map((h) => (
+                      <th key={h} style={{ textAlign: "left", padding: "10px 14px", fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".06em", borderBottom: "1px solid var(--line)", whiteSpace: "nowrap", background: "var(--sunk)" }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((l, i) => (
+                    <tr key={i} style={{ borderBottom: i === rows.length - 1 ? "none" : "1px solid var(--line)" }}>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)", whiteSpace: "nowrap" }}>{l.Date}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Organization}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--muted)" }}>{l.State}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.First}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Last}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Title}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)", wordBreak: "break-word" }}>{l.Email}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Campaign}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Segment}</td>
+                      <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Asset}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function IntentReportInner() {
   const { resetSignal } = useFilter();
   // Deep-link params from Engaged Users: ?campaign=C7&district=...&domain=...
@@ -1400,6 +1544,15 @@ function IntentReportInner() {
                   </div>
                 </div>
               </div>
+
+              {/* ── Top-level Leads panel (collapsed by default) ── */}
+              <TopLeadsPanel
+                campaigns={campFilter}
+                states={stateFilter}
+                dateStart={getApiDates().dateStart}
+                dateEnd={getApiDates().dateEnd}
+                jobFunction={jobFnFilter}
+              />
 
               {/* ── Main table ── */}
               <div className="ir-scroll-hint ir-no-print" aria-hidden="true">

@@ -59,6 +59,11 @@ const CREATIVES: Creative[] = [
   { campaign: "C7", assetNum: "07", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset07.Social_qinxwk.png",   alt: "C7 Asset 07 Social" },
   { campaign: "C7", assetNum: "07", type: "Display", src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset07.Display_kbrgfu.png",  alt: "C7 Asset 07 Display" },
   { campaign: "C7", assetNum: "07", type: "Email",   src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1797636375/RightAtSchool.C7.asset07.Email_nqhy6c.png",    alt: "C7 Asset 07 Email" },
+
+  // ── C7 · Asset 08 ───────────────────────────────────────────────
+  { campaign: "C7", assetNum: "08", type: "Social",  src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1798550166/RightAtSchool.C7.asset08.Social_omdyvj.png",   alt: "C7 Asset 08 Social" },
+  { campaign: "C7", assetNum: "08", type: "Display", src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1798550166/RightAtSchool.C7.asset08.Display_ttrdt2.png",  alt: "C7 Asset 08 Display" },
+  { campaign: "C7", assetNum: "08", type: "Email",   src: "https://res.cloudinary.com/dkfcflgtp/image/upload/v1798550166/RightAtSchool.C7.asset08.Email_odolu2.png",    alt: "C7 Asset 08 Email" },
 ];
 
 // ── Sub-components ────────────────────────────────────────────────

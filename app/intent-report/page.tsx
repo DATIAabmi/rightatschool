@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ChevronDown, Download, ExternalLink, Filter, Landmark, Loader2, MousePointerClick, Printer, Target, Users, X } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, Filter, Landmark, Loader2, MousePointerClick, Printer, Sparkles, Target, User, Users, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useFilter } from "@/components/FilterContext";
 import { fmtDate } from "@/lib/fmtDate";
@@ -349,13 +349,13 @@ function pluralLabel(n: number, singular: string, plural: string): string {
   return n === 1 ? singular : plural;
 }
 
-function StatTile({ icon: Icon, value, label }: { icon: LucideIcon; value: number | string; label: string }) {
+function StatTile({ icon: Icon, value, label, divider }: { icon: LucideIcon; value: number | string; label: string; divider?: boolean }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 18px", border: "1px solid var(--line)", borderRadius: 10, background: "var(--surface)", minWidth: 0 }}>
-      <Icon size={22} style={{ color: "var(--accent)", flexShrink: 0 }} />
+    <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "4px 20px", minWidth: 0, borderRight: divider ? "1px solid var(--line)" : "none" }}>
+      <Icon size={28} style={{ color: "var(--accent)", flexShrink: 0, strokeWidth: 1.75 }} />
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontFamily: "var(--f-display)", fontSize: 26, fontWeight: 800, lineHeight: 1, color: "var(--accent)" }}>{value}</div>
-        <div style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 4, fontFamily: "var(--f-body)" }}>{label}</div>
+        <div style={{ fontFamily: "var(--f-display)", fontSize: 30, fontWeight: 800, lineHeight: 1, color: "var(--ink)" }}>{value}</div>
+        <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 4, fontFamily: "var(--f-body)" }}>{label}</div>
       </div>
     </div>
   );
@@ -399,12 +399,12 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
         </div>
       </div>
 
-      {/* 4-stat grid — icon + value + label */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 12 }}>
-        <StatTile icon={Target}             value={fmt(row.IntentScore)}  label="Intent Score" />
-        <StatTile icon={MousePointerClick}  value={fmt(row.Engagements)}  label={pluralLabel(row.Engagements, "Engagement", "Engagements")} />
-        <StatTile icon={Users}              value={fmt(row.EngagedUsers)} label={pluralLabel(row.EngagedUsers, "Engaged User", "Engaged Users")} />
-        <StatTile icon={Filter}             value={String(row.Leads)}     label="Leads" />
+      {/* 4-stat row — icon + value + label with vertical dividers, no card chrome */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", padding: "8px 0" }}>
+        <StatTile icon={Users}    value={fmt(row.IntentScore)}  label="Intent Score" divider />
+        <StatTile icon={Sparkles} value={fmt(row.Engagements)}  label={pluralLabel(row.Engagements, "Engagement", "Engagements")} divider />
+        <StatTile icon={User}     value={fmt(row.EngagedUsers)} label={pluralLabel(row.EngagedUsers, "Engaged User", "Engaged Users")} divider />
+        <StatTile icon={Filter}   value={String(row.Leads)}     label="Leads" />
       </div>
 
       {loading && (

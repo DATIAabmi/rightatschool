@@ -794,7 +794,16 @@ function IntentReportInner() {
     if (campFilter.length && !campFilter.includes(r.Campaign)) return false;
     if (districtSearch) {
       const q = districtSearch.toLowerCase();
-      if (!r.District.toLowerCase().includes(q) && !r.Domain.toLowerCase().includes(q)) return false;
+      // A dotted, space-free search is a domain (deep-linked from Engaged
+      // Users By District, or typed as "schools.nyc.gov"). Use exact match
+      // on Domain so "aisd.net" doesn't pull in paisd.net, maisd.net, etc.
+      // Plain text still falls back to substring on either column.
+      const looksLikeDomain = q.includes(".") && !/\s/.test(q);
+      const districtMatch = r.District.toLowerCase().includes(q);
+      const domainMatch = looksLikeDomain
+        ? r.Domain.toLowerCase() === q
+        : r.Domain.toLowerCase().includes(q);
+      if (!districtMatch && !domainMatch) return false;
     }
     if (stateFilter.length && !stateFilter.includes(r.State)) return false;
     const min = scoreMin !== "" ? Number(scoreMin) : null;

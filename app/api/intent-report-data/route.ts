@@ -42,7 +42,7 @@ const DB_ID        = 34;
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const CACHE_VERSION = "ri-ecdi-v3-2026-12-21";
+const CACHE_VERSION = "ri-ecdi-v4-persona-2026-12-28";
 
 interface DistrictRow {
   District: string;
@@ -79,11 +79,23 @@ async function fetchData(
   states: string[],
   dateStart: string,
   dateEnd: string,
+  jobFunction: string,
 ): Promise<DistrictRow[]> {
   const hasDate = !!(dateStart && dateEnd && DATE_REGEX.test(dateStart) && DATE_REGEX.test(dateEnd));
   const codesUpper = campaigns
     .map(toCampaignCode)
     .filter((c): c is string => c !== null);
+  // When Persona Insights deep-links with a Job_Function, narrow the
+  // Leads column (and only that column) to the persona the user clicked.
+  // re_leads stays district-wide so the Intent Score denominators and
+  // Downloads don't shift under the user. The filter joins on
+  // INITCAP(lead_demog.title) — same column intent-card-data uses for
+  // its per-persona breakdown, so Leads here == the "Leads by Job
+  // Function" card row for the same persona.
+  const jobFn = jobFunction.trim();
+  const personaLeadsClause = jobFn
+    ? `AND INITCAP((SELECT d.value FROM UNNEST(la.lead_demog) d WHERE d.key = 'title' LIMIT 1)) = ${sqlStr(jobFn)}`
+    : "";
 
   // Per-source campaign scope clauses — the same pattern q405 uses.
   const laDateClause = hasDate
@@ -159,6 +171,26 @@ account_leads AS (
          MAX(last_lead_date)                       AS last_lead_date,
          STRING_AGG(DISTINCT lead_campaigns, ', ') AS lead_campaigns
   FROM re_leads
+  GROUP BY email_domain
+),
+
+-- ─── Per-persona leads scoping (deep-link from Persona Insights) ────
+-- Scopes lead_count to the Job_Function chip so the Intent Report
+-- header matches the Persona Insights row the user clicked. When no
+-- jobFunction is set this CTE returns 0 rows and account_leads is used
+-- directly.
+persona_leads AS (
+  SELECT
+    LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)]) AS email_domain,
+    COUNT(DISTINCT la.email) AS persona_lead_count
+  FROM ${LEAD_ACTIVITY_TABLE} la,
+       UNNEST(la.lead_activity) a
+  WHERE la.email IS NOT NULL
+    AND a.campaign_key_1 LIKE ${sqlStr(EMAIL_EVENT_KEY_PATTERN)}
+    ${laDateClause}
+    ${laCampaignClause}
+    ${personaLeadsClause}
+    ${jobFn ? "" : "AND FALSE"}
   GROUP BY email_domain
 ),
 
@@ -283,7 +315,9 @@ raw_rows AS (
       COALESCE(ee.engaged_emails, 0),
       IF(COALESCE(ee.email_opens, 0) > 0, 1, 0)
     )                                                                   AS EngagedUsers,
-    COALESCE(al.lead_count, 0)                                          AS Leads,
+    ${jobFn
+      ? "COALESCE(pl.persona_lead_count, 0)"
+      : "COALESCE(al.lead_count, 0)"}                                           AS Leads,
     COALESCE(al.downloads, 0)                                           AS Downloads,
     GREATEST(
       CAST(
@@ -307,6 +341,7 @@ raw_rows AS (
   LEFT JOIN account_leads      al   ON al.email_domain   = ad.email_domain
   LEFT JOIN email_engagements  ee   ON ee.email_domain   = ad.email_domain
   LEFT JOIN bombora_accounts   ba   ON ba.email_domain   = ad.email_domain
+  LEFT JOIN persona_leads      pl   ON pl.email_domain   = ad.email_domain
 ),
 main_rows AS (
   SELECT
@@ -426,8 +461,9 @@ export async function GET(req: NextRequest) {
     const states    = parseList(searchParams.get("state"));
     const dateStart = searchParams.get("dateStart") ?? "";
     const dateEnd   = searchParams.get("dateEnd")   ?? "";
+    const jobFunction = searchParams.get("jobFunction") ?? "";
 
-    const cacheKey = JSON.stringify({ v: CACHE_VERSION, campaigns, states, dateStart, dateEnd });
+    const cacheKey = JSON.stringify({ v: CACHE_VERSION, campaigns, states, dateStart, dateEnd, jobFunction });
     const nocache = searchParams.get("nocache") === "1";
     if (!nocache) {
       const cached = memCache.get(cacheKey);
@@ -437,7 +473,7 @@ export async function GET(req: NextRequest) {
     }
 
     if (!inflight.has(cacheKey)) {
-      const p = fetchData(campaigns, states, dateStart, dateEnd)
+      const p = fetchData(campaigns, states, dateStart, dateEnd, jobFunction)
         .then((rows) => {
           memCache.set(cacheKey, { data: rows, ts: Date.now() });
           inflight.delete(cacheKey);

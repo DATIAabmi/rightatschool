@@ -177,7 +177,12 @@ function DataTable({ rows, sort, onSort }: {
               <span key={j} className="px-3 py-1.5 text-gray-800"
                     style={{ textAlign: cd.align }}>
                 {j === 0 && display ? (
-                  <a href={buildIntentReportHref(display, String(row[1] ?? ""), String(row[4] ?? ""))}
+                  <a href={buildIntentReportHref(
+                       display,
+                       String(row[1] ?? ""),
+                       String(row[4] ?? ""),
+                       String(row[3] ?? ""),  // Job_Function — scopes Intent Report Leads
+                     )}
                      className="text-blue-600 hover:underline font-medium"
                      title="View Intent Report">
                     {display}

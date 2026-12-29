@@ -669,6 +669,7 @@ function IntentReportInner() {
   const initialCampaign = searchParams.get("campaign");
   const initialDomain   = searchParams.get("domain") ?? "";
   const initialDistrict = searchParams.get("district") ?? "";
+  const initialJobFn    = searchParams.get("jobFunction") ?? "";
   const initialSearch   = initialDomain || initialDistrict;
 
   // All rows from API
@@ -676,10 +677,14 @@ function IntentReportInner() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  // Filters (client-side except date)
+  // Filters (client-side except date and jobFunction)
   const [campFilter, setCampFilter] = useState<string[]>(initialCampaign ? [initialCampaign] : ["C7"]);
   const [districtSearch, setDistrictSearch] = useState(initialSearch);
   const [stateFilter, setStateFilter] = useState<string[]>([]);
+  // jobFunction scopes the Leads column to a specific persona when the
+  // user drilled in from Persona Insights. Server-side filter — bare
+  // state so clearing the chip re-fetches the district-wide numbers.
+  const [jobFnFilter, setJobFnFilter] = useState(initialJobFn);
   const [scoreMin, setScoreMin] = useState("");
   const [scoreMax, setScoreMax] = useState("");
   const [dateRange, setDateRange] = useState("all");
@@ -719,6 +724,7 @@ function IntentReportInner() {
     setDateRange("all");
     setCustomFrom("");
     setCustomTo("");
+    setJobFnFilter("");
   }, [resetSignal]);
 
   // Show all rows when printing, restore after
@@ -740,6 +746,7 @@ function IntentReportInner() {
     if (stateFilter.length) params.set("state", stateFilter.join(","));
     if (dateStart) params.set("dateStart", dateStart);
     if (dateEnd)   params.set("dateEnd", dateEnd);
+    if (jobFnFilter) params.set("jobFunction", jobFnFilter);
     try {
       const res = await fetch(`/api/intent-report-data?${params}`);
       const json = await res.json();
@@ -750,7 +757,7 @@ function IntentReportInner() {
     } finally {
       setLoading(false);
     }
-  }, [campFilter, stateFilter, getApiDates]);
+  }, [campFilter, stateFilter, getApiDates, jobFnFilter]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -873,6 +880,7 @@ function IntentReportInner() {
   if (scoreMin) chips.push({ label: `Score ≥ ${scoreMin}`, onRemove: () => setScoreMin("") });
   if (scoreMax) chips.push({ label: `Score ≤ ${scoreMax}`, onRemove: () => setScoreMax("") });
   if (districtSearch) chips.push({ label: `"${districtSearch}"`, onRemove: () => setDistrictSearch("") });
+  if (jobFnFilter) chips.push({ label: `Job Function: ${jobFnFilter}`, onRemove: () => setJobFnFilter("") });
 
   function resetFilters() {
     setCampFilter([]);
@@ -880,6 +888,7 @@ function IntentReportInner() {
     setStateFilter([]);
     setScoreMin("");
     setScoreMax("");
+    setJobFnFilter("");
   }
 
   function handleExportCsv() {

@@ -77,7 +77,13 @@ export function FilterProvider({ children }: { children: ReactNode }) {
   // phase.
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/campaigns")
+    // Scope the campaigns feed to the selected identifier so switching
+    // the Segment chip refetches the right phases + goals from
+    // ecdi_campaign_resources. Empty identifier → server default.
+    const url = identifier.length
+      ? `/api/campaigns?identifier=${encodeURIComponent(identifier[0])}`
+      : "/api/campaigns";
+    fetch(url)
       .then((r) => r.json())
       .then((data: { campaigns?: CampaignInfo[] }) => {
         if (cancelled) return;
@@ -99,7 +105,7 @@ export function FilterProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [identifier]);
 
   const metabaseDateRange =
     dateStart && dateEnd ? `${dateStart}~${dateEnd}` : undefined;

@@ -1,25 +1,38 @@
-import { CAMPAIGN_RESOURCES_TABLE } from "@/lib/tables";
+import { CAMPAIGN_RESOURCES_SCOPED_TABLE } from "@/lib/tables";
 import { CampaignInfo, CANONICAL_PHASE_LABELS, FALLBACK_CAMPAIGNS } from "@/lib/campaigns";
 
-// Server-only. Queries the ECDI master campaign resources table for the
-// RAS IO and returns the live campaign dropdown list (label, phase, dates,
-// goals). Shape matches CampaignInfo so the client can use rows verbatim.
+// Server-only. Queries ecdi_campaign_resources (per Terry 2026-12-29 —
+// swapped off the _master view) for the live campaign dropdown: label,
+// dates, and per-phase impression/lead goals. Shape matches CampaignInfo
+// so the client can use rows verbatim.
 //
-// Scope: campaign_io = '11564.K12.GEN' (per Terry's canonical filter —
-// advertiser can drift between "RIGHT AT SCHOOL" and variants but the IO
-// is stable across phases).
+// Identifier is passed in dynamically so the same pipeline works for any
+// Mamba client — the Segment dropdown feeds a raw or aliased campaign_io,
+// resolveIdentifier() normalises it, and the SQL uses
+// `campaign_resource_id LIKE '{id}-%'`.
 
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL;
 const API_KEY      = process.env.METABASE_ADMIN_API_KEY;
 const DB_ID        = 34;
 
-const CAMPAIGN_IO = "11564.K12.GEN";
+const DEFAULT_IDENTIFIER = "11564.K12.GEN";
 
-// Cache in-process. Resources rarely change (new phase every few months),
-// so one-hour TTL is fine. The /api/campaigns route also wraps this in
-// cachedJson for CDN-level caching.
+// Reverse of the display aliases in app/api/filter-search/route.ts. Kept
+// local to avoid an app → lib import cycle.
+const IDENTIFIER_REVERSE_ALIASES: Record<string, string> = {
+  "rightatschool2025": "11564.K12.GEN",
+};
+
+export function resolveIdentifier(input: string | null | undefined): string {
+  const raw = (input ?? "").trim();
+  if (!raw) return DEFAULT_IDENTIFIER;
+  return IDENTIFIER_REVERSE_ALIASES[raw] ?? raw;
+}
+
+// Cache per-identifier so changing the Segment chip doesn't thrash BigQuery.
+// Resources rarely change (new phase every few months) → one-hour TTL is fine.
 const CACHE_TTL_MS = 60 * 60 * 1000;
-let cache: { at: number; rows: CampaignInfo[] } | null = null;
+const cacheByIdentifier = new Map<string, { at: number; rows: CampaignInfo[] }>();
 
 function monthLabel(iso: string): string {
   const d = new Date(iso + "T00:00:00Z");
@@ -48,6 +61,10 @@ function normalizeIsoDate(v: unknown): string {
   return s.slice(0, 10);
 }
 
+function sqlStr(v: string): string {
+  return `'${v.replace(/'/g, "\\'")}'`;
+}
+
 async function runSQL(sql: string): Promise<unknown[][]> {
   if (!METABASE_URL || !API_KEY) return [];
   const res = await fetch(`${METABASE_URL}/api/dataset`, {
@@ -66,29 +83,38 @@ async function runSQL(sql: string): Promise<unknown[][]> {
   return (data.data?.rows ?? []) as unknown[][];
 }
 
-export async function fetchCampaignResources(): Promise<CampaignInfo[]> {
+export async function fetchCampaignResources(identifier?: string): Promise<CampaignInfo[]> {
+  const id = resolveIdentifier(identifier);
   const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache.rows;
+  const cached = cacheByIdentifier.get(id);
+  if (cached && now - cached.at < CACHE_TTL_MS) return cached.rows;
 
+  // Per Terry's 2026-12-29 spec: goals live on ecdi_campaign_resources
+  // keyed by campaign_resource_id (e.g. '11564.K12.GEN-C7'), not on the
+  // _master view. The scoped table carries dates too, so we don't need
+  // the master anymore. GROUP BY campaign_resource_id guards against the
+  // table ever carrying multiple ad_set rows per phase.
   const sql = `
     SELECT
-      campaign_phase,
-      campaign_start_date,
-      campaign_end_date,
-      impression_goal,
-      lead_goal
-    FROM ${CAMPAIGN_RESOURCES_TABLE}
-    WHERE campaign_io = '${CAMPAIGN_IO}'
-    ORDER BY campaign_start_date DESC
+      campaign_resource_id,
+      REGEXP_EXTRACT(campaign_resource_id, r'-([A-Za-z0-9]+)$') AS campaign_phase,
+      MIN(DATE(campaign_start_date)) AS campaign_start_date,
+      MAX(DATE(campaign_end_date))   AS campaign_end_date,
+      MAX(SAFE_CAST(impression_goal AS INT64)) AS impression_goal,
+      MAX(SAFE_CAST(lead_goal AS INT64))       AS lead_goal
+    FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
+    WHERE campaign_resource_id LIKE ${sqlStr(`${id}-%`)}
+    GROUP BY campaign_resource_id
+    ORDER BY MIN(DATE(campaign_start_date)) DESC
   `;
   const rows = await runSQL(sql);
   if (rows.length === 0) return FALLBACK_CAMPAIGNS;
 
   const parsed: CampaignInfo[] = rows
     .map((r): CampaignInfo | null => {
-      const phase = String(r[0] ?? "").trim();
-      const start = normalizeIsoDate(r[1]);
-      const end   = normalizeIsoDate(r[2]);
+      const phase = String(r[1] ?? "").trim().toUpperCase();
+      const start = normalizeIsoDate(r[2]);
+      const end   = normalizeIsoDate(r[3]);
       if (!phase || !start || !end) return null;
       return {
         phase,
@@ -98,12 +124,12 @@ export async function fetchCampaignResources(): Promise<CampaignInfo[]> {
         // naming conventions aren't algorithmically regular). Only fall
         // through to buildLabel for phases that haven't been named yet.
         label: CANONICAL_PHASE_LABELS[phase] ?? buildLabel(phase, start, end),
-        impressionGoal: Number(r[3] ?? 0) || 0,
-        leadGoal:       Number(r[4] ?? 0) || 0,
+        impressionGoal: Number(r[4] ?? 0) || 0,
+        leadGoal:       Number(r[5] ?? 0) || 0,
       };
     })
     .filter((c): c is CampaignInfo => c !== null);
 
-  cache = { at: now, rows: parsed };
+  cacheByIdentifier.set(id, { at: now, rows: parsed });
   return parsed;
 }

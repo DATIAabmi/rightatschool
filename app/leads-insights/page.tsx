@@ -156,7 +156,7 @@ const LI_GRID = LI_COLS.map(c => c.track).join(" ");
 function DataTable({ cols, rows, sort, onDistrictClick }: {
   cols: Col[]; rows: Row[];
   sort: SortState; onSort: (s: SortState) => void;
-  onDistrictClick: (district: string, domain: string, campaign: string) => void;
+  onDistrictClick: (district: string, domain: string, campaign: string, email: string) => void;
 }) {
   if (rows.length === 0) {
     return <div className="flex items-center justify-center h-64 text-gray-400 text-sm">No results</div>;
@@ -192,7 +192,7 @@ function DataTable({ cols, rows, sort, onDistrictClick }: {
                       className={`${padCls} flex items-center justify-start`}
                       style={wrapStyle}>
                   <button
-                    onClick={() => onDistrictClick(text, String(row[1] ?? ""), String(row[3] ?? ""))}
+                    onClick={() => onDistrictClick(text, String(row[1] ?? ""), String(row[3] ?? ""), String(row[8] ?? ""))}
                     className="text-left hover:underline font-medium text-blue-600"
                     title="View Intent Report for this organization"
                     style={{ overflow: "hidden", textOverflow: "ellipsis" }}
@@ -428,10 +428,11 @@ function LeadsInsightsContent() {
             </div>
             <div className="border border-t-0 border-gray-200 rounded-b-xl shadow-sm" style={{ overflow: "clip" }}>
               <DataTable cols={cols} rows={rows} sort={sort} onSort={setSort}
-                onDistrictClick={(d, dom, rowCamp) => {
+                onDistrictClick={(d, dom, rowCamp, email) => {
                   const params = new URLSearchParams();
-                  if (d)   params.set("district", d);
-                  if (dom) params.set("domain",   dom);
+                  if (d)     params.set("district", d);
+                  if (dom)   params.set("domain",   dom);
+                  if (email) params.set("email",    email);
                   const campCode = (rowCamp && rowCamp.split(":")[0].trim())
                     || campaign[0]?.split(":")[0].trim();
                   if (campCode) params.set("campaign", campCode);

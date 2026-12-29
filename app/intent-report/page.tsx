@@ -644,18 +644,21 @@ interface TopLeadRow {
 }
 
 function TopLeadsPanel({
-  campaigns, states, dateStart, dateEnd, jobFunction,
+  campaigns, states, dateStart, dateEnd, jobFunction, pinnedEmail,
 }: {
   campaigns: string[];
   states: string[];
   dateStart: string;
   dateEnd: string;
   jobFunction: string;
+  /** When set (deep-link from Leads Insights), filter to only this one lead
+   *  and auto-expand the panel so it's visible immediately. */
+  pinnedEmail: string;
 }) {
   const [rows, setRows] = useState<TopLeadRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!pinnedEmail);
 
   useEffect(() => {
     let cancelled = false;
@@ -693,6 +696,13 @@ function TopLeadsPanel({
     return () => { cancelled = true; };
   }, [campaigns, states, dateStart, dateEnd, jobFunction]);
 
+  // When deep-linked with ?email=…, narrow to only that one lead so the
+  // panel shows the exact record the user clicked through from Leads
+  // Insights, not every lead for the campaign.
+  const visibleRows = pinnedEmail
+    ? rows.filter((r) => r.Email.toLowerCase() === pinnedEmail.toLowerCase())
+    : rows;
+
   return (
     <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden", marginBottom: 20 }}>
       <div
@@ -706,17 +716,17 @@ function TopLeadsPanel({
           <ChevronDown size={16} style={{ transform: open ? "rotate(0)" : "rotate(-90deg)", transition: "transform .15s ease" }} />
           <span style={{ fontSize: 12.5, letterSpacing: ".1em", textTransform: "uppercase", fontWeight: 700 }}>Leads Insights</span>
           <span style={{ fontSize: 12, opacity: 0.75 }}>
-            {loading ? "loading…" : `${fmt(rows.length)} record${rows.length === 1 ? "" : "s"}`}
+            {loading ? "loading…" : `${fmt(visibleRows.length)} record${visibleRows.length === 1 ? "" : "s"}${pinnedEmail && rows.length > visibleRows.length ? ` · pinned to ${pinnedEmail}` : ""}`}
           </span>
         </div>
-        {rows.length > 0 && (
+        {visibleRows.length > 0 && (
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               const cols = ["Date", "District", "State", "First Name", "Last Name", "Title", "Email Address", "Campaign", "Segment", "Asset"]
                 .map((k) => ({ display_name: k, base_type: "type/Text" }));
-              const csvRows = rows.map((l) => [l.Date, l.Organization, l.State, l.First, l.Last, l.Title, l.Email, l.Campaign, l.Segment, l.Asset]);
+              const csvRows = visibleRows.map((l) => [l.Date, l.Organization, l.State, l.First, l.Last, l.Title, l.Email, l.Campaign, l.Segment, l.Asset]);
               exportToCsv("Intent-Report-Leads", cols as never, csvRows as never);
             }}
             style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: "var(--surface)", cursor: "pointer", fontSize: 12.5, fontFamily: "var(--f-body)", fontWeight: 600, padding: 0 }}
@@ -728,10 +738,14 @@ function TopLeadsPanel({
       {open && (
         <>
           {error && <div style={{ padding: "12px 18px", color: "var(--hot)", fontSize: 13 }}>Error: {error}</div>}
-          {!error && rows.length === 0 && !loading && (
-            <div style={{ padding: "14px 18px", color: "var(--muted)", fontSize: 13 }}>No leads match the current filter.</div>
+          {!error && visibleRows.length === 0 && !loading && (
+            <div style={{ padding: "14px 18px", color: "var(--muted)", fontSize: 13 }}>
+              {pinnedEmail
+                ? `No lead matched ${pinnedEmail} for the current filter.`
+                : "No leads match the current filter."}
+            </div>
           )}
-          {rows.length > 0 && (
+          {visibleRows.length > 0 && (
             <div style={{ overflowX: "auto", maxHeight: 420, overflowY: "auto" }}>
               <table style={{ width: "100%", minWidth: 1100, borderCollapse: "collapse", fontSize: 13, fontFamily: "var(--f-body)" }}>
                 <thead style={{ position: "sticky", top: 0 }}>
@@ -742,8 +756,8 @@ function TopLeadsPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((l, i) => (
-                    <tr key={i} style={{ borderBottom: i === rows.length - 1 ? "none" : "1px solid var(--line)" }}>
+                  {visibleRows.map((l, i) => (
+                    <tr key={i} style={{ borderBottom: i === visibleRows.length - 1 ? "none" : "1px solid var(--line)" }}>
                       <td style={{ padding: "10px 14px", color: "var(--ink)", whiteSpace: "nowrap" }}>{l.Date}</td>
                       <td style={{ padding: "10px 14px", color: "var(--ink)" }}>{l.Organization}</td>
                       <td style={{ padding: "10px 14px", color: "var(--muted)" }}>{l.State}</td>
@@ -779,6 +793,7 @@ function IntentReportInner() {
   const initialDomain   = searchParams.get("domain") ?? "";
   const initialDistrict = searchParams.get("district") ?? "";
   const initialJobFn    = searchParams.get("jobFunction") ?? "";
+  const initialEmail    = searchParams.get("email")       ?? "";
   const initialSearch   = initialDomain || initialDistrict;
 
   // All rows from API
@@ -1552,6 +1567,7 @@ function IntentReportInner() {
                 dateStart={getApiDates().dateStart}
                 dateEnd={getApiDates().dateEnd}
                 jobFunction={jobFnFilter}
+                pinnedEmail={initialEmail}
               />
 
               {/* ── Main table ── */}

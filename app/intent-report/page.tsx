@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Download, ExternalLink, Filter, Landmark, Loader2, MousePointerClick, Printer, Target, Users, X } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, Filter, Landmark, Loader2, MousePointerClick, Printer, Target, Users, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useFilter } from "@/components/FilterContext";
 import { fmtDate } from "@/lib/fmtDate";
@@ -365,6 +365,7 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
   const [data, setData] = useState<CardData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [intelOpen, setIntelOpen] = useState(true);
 
   useEffect(() => {
     setLoading(true);
@@ -391,7 +392,7 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
             {title}
           </h3>
           <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 4, display: "flex", gap: 8, flexWrap: "wrap", fontFamily: "var(--f-body)", alignItems: "center" }}>
-            {row.Domain && <span>{row.Domain}</span>}
+            <span>School District</span>
             {row.State && <><span style={{ color: "var(--low)" }}>|</span><span>{row.State}</span></>}
             {row.Campaign && <><span style={{ color: "var(--low)" }}>|</span><span>{row.Campaign}</span></>}
           </div>
@@ -415,15 +416,21 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
 
       {data && !loading && (
         <>
-          {/* Account intelligence — left date/category panel + right field table.
-              Pulled from the signals sheet, which carries articles, bids/RFPs,
-              AND school board minutes (source = "Minutes"). One unified stack. */}
+          {/* ACCOUNT INTELLIGENCE — collapsible header + stacked signal cards.
+              Each card: left date/category panel + right field table. Pulled
+              from the signals sheet (articles, bids/RFPs, SBM minutes). */}
           {data.signals.length > 0 && (
             <div style={{ display: "grid", gap: 12 }}>
-              {data.signals.length > 1 && (
-                <h4 style={{ margin: 0, fontSize: 12, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--muted)", fontFamily: "var(--f-body)" }}>Account Intelligence · {data.signals.length}</h4>
-              )}
-              {data.signals.map((s, i) => (
+              <button
+                type="button"
+                onClick={() => setIntelOpen((v) => !v)}
+                style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "var(--f-body)", fontSize: 12, fontWeight: 700, letterSpacing: ".1em", textTransform: "uppercase", color: "var(--muted)" }}
+                aria-expanded={intelOpen}
+              >
+                <span>Account Intelligence</span>
+                <ChevronDown size={16} style={{ transform: intelOpen ? "rotate(0)" : "rotate(-90deg)", transition: "transform .15s ease" }} />
+              </button>
+              {intelOpen && data.signals.map((s, i) => (
                 <div key={i} style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, display: "grid", gridTemplateColumns: "190px minmax(0,1fr)", overflow: "hidden" }}>
                   {/* Left panel: date + category */}
                   <div style={{ background: "var(--sunk)", padding: "18px 16px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, borderRight: "1px solid var(--line)" }}>
@@ -433,7 +440,7 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                     {s.Category && (
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
                         <div style={{ fontSize: 11, letterSpacing: ".08em", textTransform: "uppercase", color: "var(--muted)", fontFamily: "var(--f-body)", fontWeight: 600 }}>Category</div>
-                        <span style={{ background: "var(--accent-soft)", color: "var(--accent)", padding: "4px 12px", borderRadius: 100, fontWeight: 600, fontSize: 13, fontFamily: "var(--f-body)" }}>{s.Category}</span>
+                        <span style={{ color: "var(--accent)", fontWeight: 700, fontSize: 13, fontFamily: "var(--f-body)" }}>{s.Category}</span>
                       </div>
                     )}
                   </div>
@@ -457,26 +464,22 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                         <span style={{ color: "var(--ink)" }}>{s.SourceText}</span>
                       </div>
                     )}
-                    {(s.Strength > 0 || s.Link || s.Source) && (
-                      <div style={{ display: "flex", gap: 24, alignItems: "center", borderTop: "1px solid var(--line)", paddingTop: 10, marginTop: 2, flexWrap: "wrap" }}>
-                        {s.Strength > 0 && (
-                          <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-                            <strong style={{ color: "var(--muted)", fontWeight: 700 }}>Strength:</strong>
-                            <span style={{ color: "var(--ink)", fontWeight: 700 }}>{s.Strength}</span>
-                          </div>
-                        )}
-                        {(s.Link || s.Source) && (
-                          <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-                            <strong style={{ color: "var(--muted)", fontWeight: 700 }}>Source:</strong>
-                            {s.Link ? (
-                              <a href={s.Link} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", fontWeight: 600, textDecoration: "underline", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                {signalLinkLabel(s)}
-                                <ExternalLink size={13} />
-                              </a>
-                            ) : (
-                              <span style={{ color: "var(--ink)" }}>{s.Source}</span>
-                            )}
-                          </div>
+                    {s.Strength > 0 && (
+                      <div style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: 10, alignItems: "baseline" }}>
+                        <strong style={{ color: "var(--muted)", fontWeight: 700 }}>Strength:</strong>
+                        <span style={{ color: "var(--ink)", fontWeight: 700 }}>{s.Strength}</span>
+                      </div>
+                    )}
+                    {(s.Link || s.Source) && (
+                      <div style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: 10, alignItems: "baseline" }}>
+                        <strong style={{ color: "var(--muted)", fontWeight: 700 }}>Source:</strong>
+                        {s.Link ? (
+                          <a href={s.Link} target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)", fontWeight: 600, textDecoration: "underline", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {signalLinkLabel(s)}
+                            <ExternalLink size={13} />
+                          </a>
+                        ) : (
+                          <span style={{ color: "var(--ink)" }}>{s.Source}</span>
                         )}
                       </div>
                     )}
@@ -486,114 +489,8 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
             </div>
           )}
 
-          {/* Two-column: persona + leads */}
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 16 }}>
-            {/* Persona activity */}
-            <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "14px 18px", minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10, gap: 12 }}>
-                <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: "var(--ink)", fontFamily: "var(--f-body)" }}>Persona Activity</h4>
-                {data.persona.length > 0 && (
-                  <div style={{ display: "grid", gridTemplateColumns: "50px 90px 50px", gap: 0, fontSize: 11, color: "var(--muted)", fontWeight: 600, textAlign: "center", fontFamily: "var(--f-body)" }}>
-                    <span>Users</span>
-                    <span>Engagements</span>
-                    <span>Leads</span>
-                  </div>
-                )}
-              </div>
-              {data.persona.length === 0 ? (
-                <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>No persona engagement recorded.</p>
-              ) : (
-                <div style={{ display: "grid", gap: 6 }}>
-                  {data.persona.map((p, i) => (
-                    <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 50px 90px 50px", gap: 0, alignItems: "center", fontSize: 13.5, fontFamily: "var(--f-body)" }}>
-                      <span style={{ color: "var(--ink)", fontWeight: 600 }}>{p.JobFunction}</span>
-                      <span style={{ textAlign: "center", color: "var(--ink)", fontWeight: 700 }}>{p.Users}</span>
-                      <span style={{ textAlign: "center", color: "var(--ink)", fontWeight: 700 }}>{fmt(p.Engagements)}</span>
-                      <span style={{ textAlign: "center", color: "var(--ink)", fontWeight: 700 }}>{p.Leads}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Leads by job function */}
-            {(() => {
-              const leadsPersona = data.persona.filter(p => p.Leads > 0);
-              return (
-                <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "14px 18px", minWidth: 0 }}>
-                  <h4 style={{ margin: "0 0 10px", fontSize: 14, fontWeight: 700, color: "var(--ink)", fontFamily: "var(--f-body)" }}>Leads by Job Function</h4>
-                  {leadsPersona.length === 0 ? (
-                    <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>No leads yet.</p>
-                  ) : (
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "6px 14px", fontSize: 13.5, fontFamily: "var(--f-body)" }}>
-                      {leadsPersona.map((p, i) => (
-                        <React.Fragment key={i}>
-                          <span style={{ color: "var(--ink)", fontWeight: 600 }}>{p.JobFunction}</span>
-                          <span style={{ textAlign: "right", fontWeight: 700, color: "var(--ink)" }}>{p.Leads}</span>
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-
-          {/* Topic Intelligence — ranked list with numbered rows and
-              full-width bars. Score only (no placeholder trend). */}
-          {data.topics.length > 0 && (
-            <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 14, padding: "20px 24px" }}>
-              {/* Header */}
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 20 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 18, fontWeight: 800, color: "var(--ink)", fontFamily: "var(--f-display)", lineHeight: 1.2 }}>Topic Intelligence</div>
-                  <div style={{ fontSize: 12.5, color: "var(--muted)", fontFamily: "var(--f-body)", marginTop: 3 }}>
-                    {data.topics.length} topic{data.topics.length !== 1 ? "s" : ""} ranked by relevance score
-                  </div>
-                </div>
-                <span style={{ fontSize: 11, fontWeight: 600, color: "var(--muted)", background: "var(--sunk)", padding: "4px 10px", borderRadius: 999, whiteSpace: "nowrap", fontFamily: "var(--f-body)" }}>
-                  Top {data.topics.length}
-                </span>
-              </div>
-
-              {/* Column label */}
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--muted)", letterSpacing: ".1em", textTransform: "uppercase", marginBottom: 14, fontFamily: "var(--f-body)" }}>
-                Topic / Relevance
-              </div>
-
-              {/* Ranked rows */}
-              <div style={{ display: "grid", gap: 18 }}>
-                {data.topics.map((t, i) => {
-                  const pct = Math.min(100, Math.max(0, t.Score));
-                  const barColor = i === 0 ? "var(--hot)" : "var(--warm)";
-                  return (
-                    <div key={i} style={{ display: "grid", gridTemplateColumns: "28px minmax(0,1fr)", gap: 14, alignItems: "start" }}>
-                      <div style={{ fontSize: 13, color: "var(--muted)", fontFamily: "var(--f-body)", fontVariantNumeric: "tabular-nums", paddingTop: 2 }}>
-                        {String(i + 1).padStart(2, "0")}
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
-                          <span style={{ fontSize: 14.5, fontWeight: 700, color: "var(--ink)", fontFamily: "var(--f-body)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
-                            {t.Topic}
-                          </span>
-                          <span style={{ fontSize: 18, fontWeight: 800, color: "var(--ink)", fontFamily: "var(--f-display)", fontVariantNumeric: "tabular-nums", minWidth: 28, textAlign: "right", flexShrink: 0 }}>
-                            {t.Score}
-                          </span>
-                        </div>
-                        <div style={{ height: 6, background: "var(--sunk)", borderRadius: 3, overflow: "hidden" }}>
-                          <div style={{ width: `${pct}%`, height: "100%", background: barColor, borderRadius: 3 }} />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Leads Insights — per-contact lead rows for this district.
-              Dark-header table styled to match the Intent Report mockup.
-              Defensive on `leads` — an old API build may not return it. */}
+          {/* LEADS INSIGHTS — dark-header table, moved above the Persona /
+              Topic row to match the Intent Report mockup. */}
           {data.leads && data.leads.length > 0 && (
             <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
               <div style={{ background: "var(--ink)", color: "var(--surface)", padding: "10px 18px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
@@ -604,9 +501,9 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                 <button
                   type="button"
                   onClick={() => {
-                    const cols = ["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Phone", "Campaign", "Segment", "Asset"]
+                    const cols = ["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Campaign", "Segment", "Asset"]
                       .map((k) => ({ display_name: k, base_type: "type/Text" }));
-                    const rows = data.leads.map((l) => [l.Date, l.First, l.Last, l.Title, l.Email, l.State, l.Phone, l.Campaign, l.Segment, l.Asset]);
+                    const rows = data.leads.map((l) => [l.Date, l.First, l.Last, l.Title, l.Email, l.State, l.Campaign, l.Segment, l.Asset]);
                     exportToCsv(`${titleName}-Leads`, cols as never, rows as never);
                   }}
                   style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: "var(--surface)", cursor: "pointer", fontSize: 12.5, fontFamily: "var(--f-body)", fontWeight: 600, padding: 0 }}
@@ -618,7 +515,7 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                 <table style={{ width: "100%", minWidth: 960, borderCollapse: "collapse", fontSize: 13, fontFamily: "var(--f-body)" }}>
                   <thead>
                     <tr>
-                      {["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Phone", "Campaign", "Segment", "Asset"].map((h) => (
+                      {["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Campaign", "Segment", "Asset"].map((h) => (
                         <th key={h} style={{ textAlign: "left", padding: "10px 14px", fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".06em", borderBottom: "1px solid var(--line)", whiteSpace: "nowrap", background: "var(--sunk)" }}>{h}</th>
                       ))}
                     </tr>
@@ -632,7 +529,6 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                         <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Title}</td>
                         <td style={{ padding: "11px 14px", color: "var(--ink)", wordBreak: "break-word" }}>{l.Email}</td>
                         <td style={{ padding: "11px 14px", color: "var(--muted)" }}>{l.State}</td>
-                        <td style={{ padding: "11px 14px", color: "var(--ink)", whiteSpace: "nowrap" }}>{l.Phone}</td>
                         <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Campaign}</td>
                         <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Segment}</td>
                         <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Asset}</td>
@@ -643,6 +539,75 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
               </div>
             </div>
           )}
+
+          {/* Persona Activity (left) + Topic Intelligence (right) */}
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 16, alignItems: "start" }}>
+            {/* Persona Activity — Title | Engagements | Leads */}
+            <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 20px", minWidth: 0 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 90px 50px", alignItems: "baseline", gap: 8, marginBottom: 10 }}>
+                <h4 style={{ margin: 0, fontSize: 18, fontWeight: 800, color: "var(--ink)", fontFamily: "var(--f-display)" }}>Persona Activity</h4>
+                <span style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600, textAlign: "center", fontFamily: "var(--f-body)" }}>Engagements</span>
+                <span style={{ fontSize: 11, color: "var(--muted)", fontWeight: 600, textAlign: "center", fontFamily: "var(--f-body)" }}>Leads</span>
+              </div>
+              {data.persona.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>No persona engagement recorded.</p>
+              ) : (
+                <div style={{ display: "grid", gap: 8 }}>
+                  {data.persona.map((p, i) => (
+                    <div key={i} style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) 90px 50px", gap: 8, alignItems: "center", fontSize: 13.5, fontFamily: "var(--f-body)" }}>
+                      <span style={{ color: "var(--ink)", fontWeight: 600 }}>{p.JobFunction}</span>
+                      <span style={{ textAlign: "center", color: "var(--ink)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{fmt(p.Engagements)}</span>
+                      <span style={{ textAlign: "center", color: "var(--ink)", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{p.Leads}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Topic Intelligence — numbered list with dotted leader to score,
+                no progress bars. Matches Intent Report mockup. */}
+            {data.topics.length > 0 ? (
+              <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 20px", minWidth: 0 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 10 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 18, fontWeight: 800, color: "var(--ink)", fontFamily: "var(--f-display)", lineHeight: 1.2 }}>Topic Intelligence</div>
+                    <div style={{ fontSize: 12.5, color: "var(--muted)", fontFamily: "var(--f-body)", marginTop: 3 }}>
+                      {data.topics.length} topic{data.topics.length !== 1 ? "s" : ""} ranked by relevance score
+                    </div>
+                  </div>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: "var(--muted)", background: "var(--sunk)", padding: "4px 10px", borderRadius: 999, whiteSpace: "nowrap", fontFamily: "var(--f-body)" }}>
+                    Top {data.topics.length}
+                  </span>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "28px minmax(0,1fr) auto", alignItems: "baseline", gap: 10, fontSize: 10.5, fontWeight: 700, color: "var(--muted)", letterSpacing: ".1em", textTransform: "uppercase", paddingBottom: 8, borderBottom: "1px solid var(--line)", marginBottom: 10, fontFamily: "var(--f-body)" }}>
+                  <span>#</span>
+                  <span>Topic</span>
+                  <span>Score</span>
+                </div>
+
+                <div style={{ display: "grid", gap: 10 }}>
+                  {data.topics.map((t, i) => (
+                    <div key={i} style={{ display: "grid", gridTemplateColumns: "28px minmax(0,1fr) auto", alignItems: "baseline", gap: 10, fontFamily: "var(--f-body)" }}>
+                      <span style={{ fontSize: 13, color: "var(--muted)", fontVariantNumeric: "tabular-nums" }}>
+                        {String(i + 1).padStart(2, "0")}
+                      </span>
+                      <span style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
+                        <span style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.Topic}</span>
+                        <span style={{ flex: 1, borderBottom: "1px dotted var(--low)", transform: "translateY(-3px)" }} />
+                      </span>
+                      <span style={{ fontSize: 15, fontWeight: 800, color: "var(--ink)", fontVariantNumeric: "tabular-nums" }}>{t.Score}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "16px 20px", minWidth: 0 }}>
+                <h4 style={{ margin: "0 0 10px", fontSize: 18, fontWeight: 800, color: "var(--ink)", fontFamily: "var(--f-display)" }}>Topic Intelligence</h4>
+                <p style={{ margin: 0, fontSize: 13, color: "var(--muted)" }}>No topics recorded.</p>
+              </div>
+            )}
+          </div>
 
           {data.signals.length === 0 && data.topics.length === 0 && data.persona.length === 0 && (data.leads?.length ?? 0) === 0 && (
             <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, padding: "14px 18px", fontSize: 13, color: "var(--muted)" }}>

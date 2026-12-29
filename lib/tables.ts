@@ -141,6 +141,19 @@ export function campaignWebPagePaths(phase: string): string[] {
  */
 export const LIVELENS_EVENTS_TABLE = t("stg_ecdi_livelens", "ecdi_livelens_events");
 
+/**
+ * Newer source-split livelens streams (2026-12-28 pipeline overhaul).
+ * One table per event source, cleaner column shapes than the mixed
+ * `ecdi_livelens_events`. Call-site migration pending — switch per tab
+ * once each query is verified against the current ECDI queries.
+ */
+export const LIVELENS_LEAD_ACTIVITY_TABLE    = t("stg_ecdi_livelens", "livelens_event_lead_activity");
+export const LIVELENS_EMAIL_DATIA_TABLE      = t("stg_ecdi_livelens", "livelens_event_email_datia");
+export const LIVELENS_EXPERIENCE_DATIA_TABLE = t("stg_ecdi_livelens", "livelens_event_experience_datia");
+export const LIVELENS_BOMBORA_TOPICS_TABLE   = t("stg_ecdi_livelens", "livelens_event_bombora_topics");
+export const LIVELENS_WEB_TABLE              = t("stg_ecdi_livelens", "livelens_event_web");
+export const LIVELENS_SCORING_RUBRIC_TABLE   = t("stg_ecdi_livelens", "ecdi_livelens_scoring_rubric");
+
 /** Extract the lowercase short code ("c7") from a UI campaign label. */
 export function campaignShortCodeLower(label: string): string {
   const m = label.match(/^(C\d+)/);
@@ -176,6 +189,47 @@ export const EXPERIENCE_DETAIL_TABLE    = t("stg_ecdi_experience", "ecdi_experie
  */
 export const EXPERIENCE_DETAIL_EBCG_TABLE = t("stg_ecdi_experience", "experience_detail_ebcg");
 export const BOMBORA_TOPICS_TABLE       = t("stg_bombora",         "stg_bombora_topics_gcs");
+
+/**
+ * New (2026-12-28) cross-client scoring tables. ECDI replacement for the
+ * legacy per-client `prod_cbl_<client>_<year>_scoring` table.
+ *
+ *   ecdi_scoring_engagement_flatten: one row per (user_id, score_timestamp)
+ *     with `scoring_engagement_email_open_final` / `_click_final` /
+ *     `_webactivity_final` (INT64 counts). No advertiser/campaign_io
+ *     column — join via user_id → ecdi_user_alias.email →
+ *     ecdi_lead_activity.email to scope to RAS.
+ *
+ *   Component feeders (scoring_engagement_email_{open,click} +
+ *   scoring_engagement_webactivity) exposed for debugging / per-channel
+ *   drill-ins that the flatten rolls up.
+ *
+ * Migration plan:
+ *   1. q405-data Score Trend — swap the LEGACY_SCORING_TABLE join to
+ *      SCORING_ENGAGEMENT_FLATTEN_TABLE after joining through
+ *      ecdi_user_alias + ecdi_lead_activity for RAS scope.
+ *   2. Per-channel engagement drilldowns on Persona / Content Insights
+ *      can use the three component tables directly.
+ * The legacy prod_cbl_rightatschool_2025_scoring stays in place today;
+ * migrate tab-by-tab once each query is verified against current output.
+ */
+export const SCORING_ENGAGEMENT_FLATTEN_TABLE        = t("stg_ecdi_scoring", "ecdi_scoring_engagement_flatten");
+export const SCORING_ENGAGEMENT_EMAIL_OPEN_TABLE     = t("stg_ecdi_scoring", "scoring_engagement_email_open");
+export const SCORING_ENGAGEMENT_EMAIL_CLICK_TABLE    = t("stg_ecdi_scoring", "scoring_engagement_email_click");
+export const SCORING_ENGAGEMENT_WEBACTIVITY_TABLE    = t("stg_ecdi_scoring", "scoring_engagement_webactivity");
+
+/**
+ * New (2026-12-29) dashboard-performance staging table. Per-ad_id
+ * per-date rollup of impressions / clicks / spend / email opens etc.
+ * NO `advertiser` or `campaign_name` column — join via `ad_id` through
+ * `ecdi_campaign_resources` (ad[].resource_id) to get RAS scope.
+ *
+ * Call-site migration deferred: every current dashboard_campaign query
+ * filters on `advertiser = 'RIGHT AT SCHOOL' AND LOWER(campaign_name)
+ * LIKE …` directly on the fact; moving to this staging table requires
+ * each query to grow a CTE that resolves ad_id → advertiser first.
+ */
+export const DASHBOARD_CAMPAIGN_PERFORMANCE_TABLE = t("stg_ecdi_dashboard", "stg_ecdi_dashboard_campaign_performance");
 
 export const SIGNALS_TITLE_PATTERN      = "%11564.K12.GEN%";
 export const BOMBORA_CAMPAIGN_IO        = "11564.K12.GEN";

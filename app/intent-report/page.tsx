@@ -489,8 +489,57 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
             </div>
           )}
 
-          {/* Leads are rendered by the top-level TopLeadsPanel above the
-              district table — no per-district duplicate here. */}
+          {/* LEADS INSIGHTS — dark-header table scoped to this one district.
+              The top-level TopLeadsPanel above the district table is hidden
+              whenever a row is expanded, so these aren't duplicated. */}
+          {data.leads && data.leads.length > 0 && (
+            <div style={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, overflow: "hidden" }}>
+              <div style={{ background: "var(--ink)", color: "var(--surface)", padding: "10px 18px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 10, fontFamily: "var(--f-body)" }}>
+                  <span style={{ fontSize: 12, letterSpacing: ".1em", textTransform: "uppercase", fontWeight: 700 }}>Leads Insights</span>
+                  <span style={{ fontSize: 12, opacity: 0.75 }}>{data.leads.length} record{data.leads.length === 1 ? "" : "s"}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cols = ["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Campaign", "Segment", "Asset"]
+                      .map((k) => ({ display_name: k, base_type: "type/Text" }));
+                    const csvRows = data.leads.map((l) => [l.Date, l.First, l.Last, l.Title, l.Email, l.State, l.Campaign, l.Segment, l.Asset]);
+                    exportToCsv(`${titleName}-Leads`, cols as never, csvRows as never);
+                  }}
+                  style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: "var(--surface)", cursor: "pointer", fontSize: 12.5, fontFamily: "var(--f-body)", fontWeight: 600, padding: 0 }}
+                >
+                  <Download size={13} /> Export
+                </button>
+              </div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 960, borderCollapse: "collapse", fontSize: 13, fontFamily: "var(--f-body)" }}>
+                  <thead>
+                    <tr>
+                      {["Date", "First Name", "Last Name", "Title", "Email Address", "State", "Campaign", "Segment", "Asset"].map((h) => (
+                        <th key={h} style={{ textAlign: "left", padding: "10px 14px", fontSize: 11, fontWeight: 700, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".06em", borderBottom: "1px solid var(--line)", whiteSpace: "nowrap", background: "var(--sunk)" }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.leads.map((l, i) => (
+                      <tr key={i} style={{ borderBottom: i === data.leads.length - 1 ? "none" : "1px solid var(--line)" }}>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)", whiteSpace: "nowrap" }}>{l.Date}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.First}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Last}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Title}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)", wordBreak: "break-word" }}>{l.Email}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--muted)" }}>{l.State}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Campaign}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Segment}</td>
+                        <td style={{ padding: "11px 14px", color: "var(--ink)" }}>{l.Asset}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* Persona Activity (left) + Topic Intelligence (right) */}
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 16, alignItems: "start" }}>
@@ -1512,15 +1561,21 @@ function IntentReportInner() {
                 </div>
               </div>
 
-              {/* ── Top-level Leads panel (collapsed by default) ── */}
-              <TopLeadsPanel
-                campaigns={campFilter}
-                states={stateFilter}
-                dateStart={getApiDates().dateStart}
-                dateEnd={getApiDates().dateEnd}
-                jobFunction={jobFnFilter}
-                pinnedEmail={initialEmail}
-              />
+              {/* ── Top-level Leads panel ──
+                  Only shown when no district row is expanded. When a row is
+                  open, that district's Leads Insights lives inside the
+                  ExpandedCard, so rendering the top panel too would
+                  duplicate the records. */}
+              {!expandedRow && (
+                <TopLeadsPanel
+                  campaigns={campFilter}
+                  states={stateFilter}
+                  dateStart={getApiDates().dateStart}
+                  dateEnd={getApiDates().dateEnd}
+                  jobFunction={jobFnFilter}
+                  pinnedEmail={initialEmail}
+                />
+              )}
 
               {/* ── Main table ── */}
               <div className="ir-scroll-hint ir-no-print" aria-hidden="true">

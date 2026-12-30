@@ -795,7 +795,7 @@ function IntentReportInner() {
   const initialDistrict = searchParams.get("district") ?? "";
   const initialJobFn    = searchParams.get("jobFunction") ?? "";
   const initialEmail    = searchParams.get("email")       ?? "";
-  const initialSearch   = initialDomain || initialDistrict;
+  const initialSearch   = initialDistrict || initialDomain;
 
   // All rows from API
   const [allRows, setAllRows] = useState<DistrictRow[]>([]);

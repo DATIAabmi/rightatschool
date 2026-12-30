@@ -593,10 +593,7 @@ function ExpandedCard({ district, row, campaigns }: { district: string; row: Dis
                       <span style={{ fontSize: 13, color: "var(--muted)", fontVariantNumeric: "tabular-nums" }}>
                         {String(i + 1).padStart(2, "0")}
                       </span>
-                      <span style={{ display: "flex", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                        <span style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.Topic}</span>
-                        <span style={{ flex: 1, borderBottom: "2px dotted var(--muted)", transform: "translateY(-3px)", opacity: 0.55 }} />
-                      </span>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{t.Topic}</span>
                       <span style={{ fontSize: 15, fontWeight: 800, color: "var(--ink)", fontVariantNumeric: "tabular-nums" }}>{t.Score}</span>
                     </div>
                   ))}

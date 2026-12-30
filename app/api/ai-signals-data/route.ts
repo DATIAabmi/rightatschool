@@ -6,28 +6,25 @@ export const maxDuration = 60;
 const METABASE_URL = process.env.NEXT_PUBLIC_METABASE_URL!;
 const API_KEY = process.env.METABASE_ADMIN_API_KEY!;
 
-// Ported 2026-12-28 off the raw Google Sheet
-// (`raw_google_sheet.raw_ebcg_right_at_schools_2025`) onto the shared ECDI
-// stack. Signals now come from `stg_ecdi_experience.ecdi_experience_detail`
-// filtered to `SOURCE = 'EBCG'`, scoped to the RAS campaign_resource_id
-// prefix (`11564.K12.GEN`) via the same CTE pattern Terry uses in Metabase.
-// Per-signal fields live inside `custom_experience_fields` and `additional_data`
-// JSON blobs — the SELECT below extracts them with the exact display names
-// the /ai-opportunity-feed page keys off (page.tsx:220-306).
+// Rewired 2026-12-30 onto Terry's authoritative scoped-resource pattern:
+// UNNEST(ecdi_campaign_resources.experience) and JOIN experience_id =
+// resource_id — matches signals to the exact campaign_resource_id instead
+// of a fuzzy LIKE on experience_type. Source is now derived from the URL
+// (Minutes / News & Media / Website) via a REGEXP_CONTAINS classifier so
+// the /ai-opportunity-feed Source filter actually partitions the feed.
+// Market, Campaign #, Category, and Date also follow Terry's SQL.
 const DB_ID = 34;
 const EXPERIENCE_TABLE = "`prj-datia-prod-e530.stg_ecdi_experience.ecdi_experience_detail`";
 const CAMPAIGN_RESOURCES_TABLE = "`prj-datia-prod-e530.stg_ecdi_campaign_resource.ecdi_campaign_resources`";
-// LIKE match catches every RAS campaign_resource_id (including variants that
-// don't strip cleanly with the `-C\d+$` regex) — raises the row count from
-// ~820 to the full ~920 that the legacy sheet produced.
-const CAMPAIGN_RESOURCE_PATTERN = "11564.K12.GEN%";
+// Prefix the scoped CTE narrows by when no phase filter is applied.
+const CAMPAIGN_RESOURCE_PATTERN = "11564.K12.GEN-%";
 
 interface SignalCache { rows: Record<string, unknown>[]; columns: string[]; }
 // Per-campaign cache keyed by the normalized phase list (e.g. "C6,C7" or "ALL").
 const memCache = new Map<string, { data: SignalCache; ts: number }>();
 const CACHE_TTL_MS = 30 * 60 * 1000;
 // Bump when the SQL template changes so warm-lambda caches drop stale rows.
-const CACHE_VERSION = "ais-v3-ecdi-ebcg";
+const CACHE_VERSION = "ais-v4-scoped-resource-source-derived-2026-12-30";
 
 function parsePhases(raw: string | null): string[] {
   // Accept either bare phase codes ("C7") or the full labels the Campaign
@@ -41,42 +38,58 @@ function parsePhases(raw: string | null): string[] {
 }
 
 function buildSql(phases: string[]): string {
-  const phaseClause = phases.length
-    ? `AND UPPER(JSON_VALUE(eed.additional_data, '$.campaign_key_2')) IN (${phases
-        .map((p) => `'${p.replace(/'/g, "")}'`)
+  // No phase filter → scope to every RAS phase resource (11564.K12.GEN-C*).
+  // Phase filter → IN-list of exact campaign_resource_ids (e.g.
+  // '11564.K12.GEN-C7').
+  const scopeWhere = phases.length
+    ? `WHERE cr.campaign_resource_id IN (${phases
+        .map((p) => `'11564.K12.GEN-${p.replace(/'/g, "")}'`)
         .join(", ")})`
-    : "";
+    : `WHERE cr.campaign_resource_id LIKE '${CAMPAIGN_RESOURCE_PATTERN}'`;
 
   return `
-WITH resource_prefixes AS (
-  SELECT DISTINCT
-    REGEXP_REPLACE(campaign_resource_id, '-C\\\\d+$', '') AS resource_prefix
-  FROM ${CAMPAIGN_RESOURCES_TABLE}
-  WHERE campaign_resource_id LIKE '${CAMPAIGN_RESOURCE_PATTERN}'
+WITH scoped AS (
+  SELECT
+    cr.campaign_resource_id,
+    cr.campaign_io,
+    cr.campaign_phase,
+    cr.advertiser,
+    cr.Market,
+    exp.resource_id
+  FROM ${CAMPAIGN_RESOURCES_TABLE} AS cr
+  CROSS JOIN UNNEST(cr.experience) AS exp
+  ${scopeWhere}
 )
 SELECT
-  eed.custom_ORGANIZATION                                            AS \`Organization\`,
-  eed.custom_Domain                                                  AS \`Domain\`,
-  eed.custom_State                                                   AS \`State\`,
-  UPPER(JSON_VALUE(eed.additional_data, '$.campaign_key_2'))         AS \`Campaign #\`,
-  eed.custom_keywords                                                AS \`Keywords\`,
-  eed.custom_category                                                AS \`Category\`,
-  COALESCE(
-    SAFE.PARSE_DATE('%Y-%m-%d', SUBSTR(eed.custom_date, 1, 10)),
-    DATE(eed.last_modified_date)
-  )                                                                  AS \`Date\`,
-  eed.SOURCE                                                         AS \`Source\`,
-  eed.experience_url                                                 AS \`Source Link\`,
-  eed.custom_signal_analysis                                         AS \`Signal Analysis\`,
-  eed.experience_name                                                AS \`Source Text\`,
-  SAFE_CAST(eed.custom_strength AS INT64)                            AS \`Strength\`,
-  CAST(NULL AS STRING)                                               AS \`Market\`
-FROM ${EXPERIENCE_TABLE} AS eed
-INNER JOIN resource_prefixes AS rp
-  ON eed.experience_type LIKE CONCAT('%', rp.resource_prefix, '%')
-WHERE eed.SOURCE = 'EBCG'
-  ${phaseClause}
-ORDER BY \`Strength\` DESC NULLS LAST, \`Date\` DESC`;
+  INITCAP(ed.custom_ORGANIZATION)                        AS \`Organization\`,
+  ed.custom_Domain                                       AS \`Domain\`,
+  UPPER(ed.custom_State)                                 AS \`State\`,
+  UPPER(COALESCE(ed.custom_Campaign, scoped.campaign_phase))
+                                                         AS \`Campaign #\`,
+  ed.custom_keywords                                     AS \`Keywords\`,
+  REPLACE(INITCAP(ed.custom_category), 'Rfp', 'RFP')     AS \`Category\`,
+  COALESCE(ed.custom_SBM_Date, ed.custom_date)           AS \`Date\`,
+  CASE
+    WHEN REGEXP_CONTAINS(LOWER(ed.experience_url),
+      r'boarddocs\\.com|boardbook\\.org|diligentoneplatform|assemblemeetings\\.com|oagendas\\.com|/minutes/|/meetings/|/agenda|boardofed')
+      THEN 'Minutes'
+    WHEN REGEXP_CONTAINS(LOWER(ed.experience_url),
+      r'\\.news|news\\.|/news/|/press-release|press-release|citizenportal|tribune|chronicle|gazette|ledger|herald|dispatch|reviewjournal|spectrumlocalnews|fox\\d|cbs\\d|nbc|\\.tv/|journalstar|journal-|times-|postcrescent')
+      THEN 'News & Media'
+    ELSE 'Website'
+  END                                                    AS \`Source\`,
+  ed.experience_url                                      AS \`Source Link\`,
+  ed.custom_signal_analysis                              AS \`Signal Analysis\`,
+  ed.experience_name                                     AS \`Source Text\`,
+  SAFE_CAST(ed.custom_strength AS INT64)                 AS \`Strength\`,
+  scoped.Market                                          AS \`Market\`
+FROM scoped
+JOIN ${EXPERIENCE_TABLE} AS ed
+  ON ed.experience_id = scoped.resource_id
+WHERE ed.custom_ORGANIZATION IS NOT NULL
+  AND TRIM(ed.custom_ORGANIZATION) != ''
+ORDER BY COALESCE(ed.custom_SBM_Date, ed.custom_date) DESC NULLS LAST,
+         SAFE_CAST(ed.custom_strength AS INT64) DESC NULLS LAST`;
 }
 
 async function runQuery(sql: string): Promise<SignalCache> {

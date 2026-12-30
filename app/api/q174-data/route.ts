@@ -79,8 +79,13 @@ export async function GET(req: NextRequest) {
           : "AND 1=0")
       : "";
 
+    // Date filter targets the per-activity downloaded_date (nested inside
+    // lead_activity[]), not the top-level la.last_active_date. The Date
+    // column on the Leads Insights table is the asset download date — the
+    // moment the lead actually filled out the form — which is more
+    // meaningful than "last touch" for sales/BD follow-up.
     const dateClause = hasDate
-      ? `AND la.last_active_date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
+      ? `AND a.downloaded_date BETWEEN ${sqlStr(dateStart)} AND ${sqlStr(dateEnd)}`
       : "";
     const campaignClause = codesUpper.length
       ? `AND UPPER(a.campaign_key_2) IN ${sqlInList(codesUpper)}`
@@ -96,7 +101,7 @@ WITH scoped_leads AS (
   SELECT
     la.email,
     LOWER(SPLIT(la.email, '@')[SAFE_OFFSET(1)])  AS email_domain,
-    la.last_active_date                           AS last_active_date,
+    a.downloaded_date                             AS downloaded_date,
     UPPER(a.campaign_key_2)                       AS campaign,
     'K12.GEN'                                     AS segment,
     LOWER(a.asset_code)                           AS asset
@@ -138,7 +143,7 @@ SELECT
   sl.email_domain                                      AS Domain,
   COALESCE(firm.state, '')                             AS State,
   ANY_VALUE(sl.campaign)                               AS Campaign,
-  FORMAT_DATE('%m/%d/%y', MAX(sl.last_active_date))    AS Date,
+  FORMAT_DATE('%m/%d/%y', MAX(sl.downloaded_date))     AS Date,
   INITCAP(ANY_VALUE(ld.first_name))                    AS First,
   INITCAP(ANY_VALUE(ld.last_name))                     AS Last,
   ANY_VALUE(ld.title)                                  AS Title,

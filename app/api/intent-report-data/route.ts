@@ -42,7 +42,7 @@ const DB_ID        = 34;
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const CACHE_VERSION = "ri-ecdi-v5-persona-engagements-2026-12-29";
+const CACHE_VERSION = "ri-ecdi-v6-paterson-engagement-align-2026-12-30";
 
 interface DistrictRow {
   District: string;

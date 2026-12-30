@@ -147,9 +147,9 @@ const LI_COLS = [
   { label: "Last",          track: "minmax(90px, 0.7fr)",  align: "left"   as const, colIdx: 6,  wrap: "nowrap" as const, pad: "default" as const },
   { label: "Title",         track: "minmax(200px, 1.4fr)", align: "left"   as const, colIdx: 7,  wrap: "wrap"   as const, pad: "default" as const },
   { label: "Email Address", track: "minmax(220px, 1.8fr)", align: "left"   as const, colIdx: 8,  wrap: "wrap"   as const, pad: "default" as const },
+  { label: "Phone",         track: "132px",                align: "left"   as const, colIdx: 9,  wrap: "nowrap" as const, pad: "tight"   as const },
   { label: "Segment",       track: "84px",                 align: "center" as const, colIdx: 10, wrap: "nowrap" as const, pad: "tight"   as const },
   { label: "Asset",         track: "96px",                 align: "center" as const, colIdx: 11, wrap: "nowrap" as const, pad: "tight"   as const },
-  { label: "Phone",         track: "132px",                align: "left"   as const, colIdx: 9,  wrap: "nowrap" as const, pad: "tight"   as const },
 ];
 const LI_GRID = LI_COLS.map(c => c.track).join(" ");
 

@@ -7,6 +7,18 @@ import { useFilter } from "@/components/FilterContext";
 import { campaignDateRange } from "@/lib/campaigns";
 import MultiSelectDropdown from "@/components/MultiSelectDropdown";
 
+// Month quick-presets for the Date Range picker. Covers the RAS C7
+// campaign window (Jul 2026 – Dec 2026) so users can jump to any month
+// without hand-typing dates. Entry shape: [start, end, label].
+const MONTH_PRESETS: Record<string, [string, string, string]> = {
+  "dec-2026": ["2026-12-01", "2026-12-31", "Dec 2026"],
+  "nov-2026": ["2026-11-01", "2026-11-30", "Nov 2026"],
+  "oct-2026": ["2026-10-01", "2026-10-31", "Oct 2026"],
+  "sep-2026": ["2026-09-01", "2026-09-30", "Sep 2026"],
+  "aug-2026": ["2026-08-01", "2026-08-31", "Aug 2026"],
+  "jul-2026": ["2026-07-01", "2026-07-31", "Jul 2026"],
+};
+
 // Async source for the Segment dropdown. Lists the canonical RAS
 // campaign_io identifier ("11564.K12.GEN"). Mirrors the Stepping Stones
 // "Segment" filter shape — one entry today, drop-in for future multi-IO.
@@ -140,39 +152,36 @@ export default function DashboardHeader({ legend, onExport, exportLabel, hideDat
           <CalendarSearch size={14} className="text-orange-400 shrink-0" />
           <span className="text-gray-700 text-xs font-bold uppercase shrink-0">Date Range:</span>
           <select
-            value={
-              dateStart === "2026-09-01" && dateEnd === "2026-09-30" ? "sep-2026" :
-              dateStart === "2026-08-01" && dateEnd === "2026-08-31" ? "aug-2026" :
-              dateStart === "2026-07-01" && dateEnd === "2026-07-31" ? "jul-2026" :
-              "custom"
-            }
+            value={(() => {
+              const key = `${dateStart}|${dateEnd}`;
+              const match = Object.entries(MONTH_PRESETS).find(([, [s, e]]) => `${s}|${e}` === key);
+              return match ? match[0] : "custom";
+            })()}
             onChange={(e) => {
-              const presets: Record<string, [string, string]> = {
-                "sep-2026": ["2026-09-01", "2026-09-30"],
-                "aug-2026": ["2026-08-01", "2026-08-31"],
-                "jul-2026": ["2026-07-01", "2026-07-31"],
-              };
-              const p = presets[e.target.value];
+              const p = MONTH_PRESETS[e.target.value];
               if (p) { setDateStart(p[0]); setDateEnd(p[1]); }
             }}
             className="text-xs text-gray-600 bg-transparent border-none outline-none cursor-pointer"
           >
             <option value="custom">{dateStart || dateEnd ? "Custom" : "Select month…"}</option>
-            <option value="sep-2026">Sep 2026</option>
-            <option value="aug-2026">Aug 2026</option>
-            <option value="jul-2026">Jul 2026</option>
+            {Object.entries(MONTH_PRESETS).map(([key, [, , label]]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
           </select>
           <div className="w-px h-3 bg-gray-200 shrink-0" />
+          {/* Keep the native calendar button reachable even when empty —
+              the collapsed 30px input hid it, so users on RAS (and anywhere
+              else) couldn't open the picker without first typing a date. */}
           <div className="relative flex items-center">
             {!dateStart && <span className="absolute left-0 text-xs text-gray-400 pointer-events-none select-none">Start</span>}
             <input type="date" value={dateStart} onChange={(e) => setDateStart(e.target.value)}
-              className={`text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer ${dateStart ? "w-[95px]" : "w-[30px] opacity-0"}`} />
+              className={`text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer w-[110px] ${dateStart ? "" : "opacity-0"}`} />
           </div>
           <span className="text-gray-400 text-xs">–</span>
           <div className="relative flex items-center">
             {!dateEnd && <span className="absolute left-0 text-xs text-gray-400 pointer-events-none select-none">End</span>}
             <input type="date" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)}
-              className={`text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer ${dateEnd ? "w-[95px]" : "w-[28px] opacity-0"}`} />
+              className={`text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer w-[110px] ${dateEnd ? "" : "opacity-0"}`} />
           </div>
           {(dateStart || dateEnd) && (
             <button onClick={() => { setDateStart(""); setDateEnd(""); }} className="text-gray-300 hover:text-gray-500 ml-0.5">

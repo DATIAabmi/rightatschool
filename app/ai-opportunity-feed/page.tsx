@@ -386,12 +386,12 @@ function AIOpportunityFeedContent() {
             <MultiSelectDropdown label="District" value={filterDistrict} onChange={setFilterDistrict} options={districtOptions} searchable />
             <MultiSelectDropdown label="Domain"   value={filterDomain}   onChange={setFilterDomain}   search={searchOptions(domainOf)} />
             <MultiSelectDropdown label="State"    value={filterState}    onChange={setFilterState}    search={searchOptions(stateOf)} minWidth={110} />
-            <MultiSelectDropdown label="Keywords" value={filterKeywords} onChange={setFilterKeywords} search={searchKeywords} />
             <MultiSelectDropdown label="Category" value={filterCategory} onChange={setFilterCategory} options={categoryOptions} />
             <MultiSelectDropdown label="Source"   value={filterSource}   onChange={setFilterSource}   options={sourceOptions} />
             {marketOptions.length > 0 && (
               <MultiSelectDropdown label="Market" value={filterMarket} onChange={setFilterMarket} options={marketOptions} />
             )}
+            <MultiSelectDropdown label="Keywords" value={filterKeywords} onChange={setFilterKeywords} search={searchKeywords} />
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button

@@ -70,21 +70,25 @@ function extractDomain(url: string | null | undefined): string {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
 }
 
-// Full column grid — table scrolls horizontally
-// # | District | Domain | State | Campaign | Keywords | Category | Source & Link | Strength | Signal Analysis | Source Text
+// Full column grid — table scrolls horizontally.
+// Reordered 2027-01-01 per Will & Steve: Signal Analysis + Source Text pulled
+// forward so the story of each signal is visible without horizontal scroll;
+// Strength, Source & Link, and Keywords pushed to the right (Keywords is
+// downplayed).
+// # | District | Domain | State | Campaign | Category | Date | Signal Analysis | Source Text | Strength | Source & Link | Keywords
 const COLS = [
   { key: "#",               width: 30,  sort: false, flex: false, center: false },
   { key: "District",        width: 160, sort: true,  flex: false, center: false },
   { key: "Domain",          width: 90,  sort: true,  flex: false, center: false },
   { key: "State",           width: 38,  sort: true,  flex: false, center: true  },
   { key: "Campaign",        width: 65,  sort: true,  flex: false, center: true  },
-  { key: "Keywords",        width: 190, sort: true,  flex: false, center: false },
   { key: "Category",        width: 130, sort: true,  flex: false, center: false },
   { key: "Date",            width: 65,  sort: true,  flex: false, center: false },
-  { key: "Source & Link",   width: 140, sort: true,  flex: false, center: false },
-  { key: "Strength",        width: 50,  sort: true,  flex: false, center: true  },
   { key: "Signal Analysis", width: 280, sort: true,  flex: true,  center: false },
   { key: "Source Text",     width: 280, sort: false, flex: true,  center: false },
+  { key: "Strength",        width: 50,  sort: true,  flex: false, center: true  },
+  { key: "Source & Link",   width: 140, sort: true,  flex: false, center: false },
+  { key: "Keywords",        width: 190, sort: true,  flex: false, center: false },
 ];
 
 const SORT_OPTIONS = COLS.filter((c) => c.sort);
@@ -504,11 +508,6 @@ function AIOpportunityFeedContent() {
                         {(row["Campaign #"] as string) || "—"}
                       </div>
 
-                      {/* Keywords */}
-                      <div className="text-xs text-gray-800 leading-snug pt-0.5 break-words">
-                        {(row["Keywords"] as string) || "—"}
-                      </div>
-
                       {/* Category — show the primary atomic category only, never
                            a comma-joined combination of two. The multi-select
                            filter still matches on ANY of the row's categories. */}
@@ -530,6 +529,21 @@ function AIOpportunityFeedContent() {
                         {row["Date"] ? fmtDate(row["Date"] as string) : "—"}
                       </div>
 
+                      {/* Signal Analysis */}
+                      <div className="text-xs text-gray-800 leading-relaxed pt-0.5 break-words">
+                        {(row["Signal Analysis"] as string) || "—"}
+                      </div>
+
+                      {/* Source Text — same color as Signal Analysis */}
+                      <div className="text-xs text-gray-800 pt-0.5 break-words leading-snug">
+                        {(row["Source Text"] as string) || "—"}
+                      </div>
+
+                      {/* Strength */}
+                      <div className="text-xs text-gray-600 tabular-nums pt-0.5 text-center">
+                        {row["Strength"] !== null && row["Strength"] !== undefined && row["Strength"] !== "" ? String(row["Strength"]) : "—"}
+                      </div>
+
                       {/* Source & Link — source name on top, clickable URL below */}
                       <div className="text-xs pt-0.5">
                         <div className="text-gray-700 leading-snug" style={{ overflowWrap: "anywhere" }}>
@@ -545,19 +559,9 @@ function AIOpportunityFeedContent() {
                         )}
                       </div>
 
-                      {/* Strength */}
-                      <div className="text-xs text-gray-600 tabular-nums pt-0.5 text-center">
-                        {row["Strength"] !== null && row["Strength"] !== undefined && row["Strength"] !== "" ? String(row["Strength"]) : "—"}
-                      </div>
-
-                      {/* Signal Analysis */}
-                      <div className="text-xs text-gray-800 leading-relaxed pt-0.5 break-words">
-                        {(row["Signal Analysis"] as string) || "—"}
-                      </div>
-
-                      {/* Source Text — same color as Signal Analysis */}
-                      <div className="text-xs text-gray-800 pt-0.5 break-words leading-snug">
-                        {(row["Source Text"] as string) || "—"}
+                      {/* Keywords — downplayed to the far right per Will/Steve */}
+                      <div className="text-xs text-gray-500 leading-snug pt-0.5 break-words">
+                        {(row["Keywords"] as string) || "—"}
                       </div>
                     </div>
                   );

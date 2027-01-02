@@ -106,7 +106,7 @@ export async function fetchCampaignResources(identifier?: string): Promise<Campa
     FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
     WHERE campaign_resource_id LIKE ${sqlStr(id + "-%")}
     GROUP BY campaign_phase
-    ORDER BY MIN(DATE(campaign_start_date)) DESC
+    ORDER BY campaign_start_date DESC
   `;
   const rows = await runSQL(sql);
   if (rows.length === 0) return FALLBACK_CAMPAIGNS;

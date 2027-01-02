@@ -89,13 +89,13 @@ export async function fetchCampaignResources(identifier?: string): Promise<Campa
   const cached = cacheByIdentifier.get(id);
   if (cached && now - cached.at < CACHE_TTL_MS) return cached.rows;
 
-  // Per Terry's 2026-12-29 spec: goals live on ecdi_campaign_resources
-  // keyed by campaign_resource_id (e.g. '11564.K12.GEN-C7'), not on the
-  // _master view. Filter by the campaign_io column (not a LIKE on
-  // campaign_resource_id) so identifiers with their own hyphens
-  // ('12938.K12.SPED-TEACHER-STAFFING') scope cleanly without catching
-  // sibling IOs that share a prefix. GROUP BY campaign_phase guards
-  // against duplicate ad_set rows per phase.
+  // Per Terry 2027-01-02: scope by `campaign_resource_id LIKE '<id>-%'`
+  // instead of `campaign_io =`. Some phase rows (e.g. 11564.K12.GEN-C7)
+  // have a drifted or empty campaign_io value and were being dropped from
+  // the dropdown. Matching on the resource_id prefix picks up every
+  // '<id>-C<N>' row directly. The trailing hyphen guards against sibling
+  // IOs that share a prefix ('11564.K12.GEN' vs '11564.K12.GEN2'). GROUP
+  // BY campaign_phase still collapses duplicate ad_set rows per phase.
   const sql = `
     SELECT
       campaign_phase,
@@ -104,7 +104,7 @@ export async function fetchCampaignResources(identifier?: string): Promise<Campa
       MAX(SAFE_CAST(impression_goal AS INT64)) AS impression_goal,
       MAX(SAFE_CAST(lead_goal AS INT64))       AS lead_goal
     FROM ${CAMPAIGN_RESOURCES_SCOPED_TABLE}
-    WHERE campaign_io = ${sqlStr(id)}
+    WHERE campaign_resource_id LIKE ${sqlStr(id + "-%")}
     GROUP BY campaign_phase
     ORDER BY MIN(DATE(campaign_start_date)) DESC
   `;
